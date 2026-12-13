@@ -58,6 +58,28 @@ cannot paint, so:
 The two subscriptions (`HTMLTitle`, `HTMLFinishRequest`) are registered on the panel when it is created; they retire
 with it.
 
+## 3a. The prefetch ping (added 2026-12-13)
+
+`#PSPing` is a 2x2 `Image` at one percent opacity, sitting beside the button. It draws nothing. Its job is
+that `Image.SetImage` makes **Panorama's own loader** issue one `GET`, which reaches
+`http://127.0.0.1:47615/seen?m=<id>&n=<seq>` with no CEF involved — no CORS, no private-network preflight.
+A refused connection on loopback fails immediately, so on a machine with nothing listening the request dies
+and nothing else changes.
+
+`watch()` looks for `#MatchID` on a 1.5 s timer for thirty seconds after the page loads, and `announce()`
+fires once per match id. It exists because the panel is lazy: without it the download of this match would
+only begin when the button is pressed, which is the one moment it is too late to help. With it, the local
+companion is already fetching while the user reads the scoreboard.
+
+Two details that are load-bearing:
+
+- The panel must be **laid out**, not collapsed — a collapsed panel's image is never requested.
+- The URL carries a sequence number, because Panorama caches images by url string: the same url twice is a
+  cache hit and no request at all.
+
+The page remains the only consumer of the data; the ping says *which match*, never *what to draw*.
+See `docs/PLAN_COMPANION.md` and `docs/HANDOFF_LOCAL_PAGE.md`.
+
 ## 4. Two channels back from the page
 
 | channel | direction | use |

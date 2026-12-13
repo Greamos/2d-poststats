@@ -488,6 +488,12 @@
 		<Panel id="PSWait" class="PSWait" hittest="true" onactivate="PSClosePage()">
 			<Label id="PSWaitLabel" class="PSWaitLabel" text="REACHING THE REPLAY PROVIDER &#183; CLICK HERE TO GO BACK" hittest="false" />
 		</Panel>
+		<!-- THE PREFETCH PING. Never drawn: a 2x2 image one percent opaque whose only job is to make Panorama's own
+		     loader issue one HTTP GET to a local companion on loopback. Image.SetImage reaches 127.0.0.1 with no
+		     CEF, no CORS and no preflight, so the download of this match can start the moment the page knows which
+		     match it is showing — seconds before anyone presses the button. Nothing is listening on most machines:
+		     the request fails and nothing else happens. -->
+		<Image id="PSPing" class="PSPing" />
 		<!-- ==== /2D-POSTSTATS ==== -->
 	</CitadelPostGameNew>
 </root>

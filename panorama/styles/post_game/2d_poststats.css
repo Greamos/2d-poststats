@@ -68,3 +68,12 @@
 	letter-spacing: 2px;
 	color: #FFEFD745;
 }
+
+/* The prefetch ping. It must be LAID OUT, not collapsed: a collapsed panel's image is never requested, and a request
+   is the entire purpose of this panel. One percent opaque and two pixels, so it is invisible if it ever paints. */
+#PSPing {
+	width: 2px;
+	height: 2px;
+	opacity: 0.01;
+	visibility: visible;
+}

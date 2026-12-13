@@ -19,9 +19,18 @@ var PS2D = (function () {
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
+	// THE LOCAL COMPANION (docs/PLAN_COMPANION.md). Optional by design: nothing on screen changes if it is not
+	// running, and the page itself decides whether to read from it. This file only tells it, as early as possible,
+	// which match the post-game screen is showing — the download then happens while the user is reading the
+	// scoreboard instead of after the press.
+	var LOCAL = "http://127.0.0.1:47615";
+	var PING_FIRST = 1.5;  // seconds before the first look: the match body has not loaded at layout time
+	var PING_TRIES = 20;   // 30 s of looking, which is how long a cold post-game screen can take to name its match
+
 	var root = null;
-	var ui = { open: null, view: null, wait: null, page: null };
+	var ui = { open: null, view: null, wait: null, page: null, ping: null };
 	var st = { url: "", id: "", open: false, timer: null };
+	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
 	function log(msg) { $.Msg("[2DPS] " + msg); }
@@ -36,11 +45,39 @@ var PS2D = (function () {
 		ui.open = find("PSOpen");
 		ui.view = find("PSView");
 		ui.wait = find("PSWait");
+		// Not part of the missing-panel check: without it there is simply no prefetch, which is not a broken mod.
+		ui.ping = find("PSPing");
 		if (!ok(ui.open) || !ok(ui.view) || !ok(ui.wait)) {
 			log("missing panels (open=" + ok(ui.open) + " view=" + ok(ui.view) + " wait=" + ok(ui.wait) + ")");
 			return false;
 		}
 		return true;
+	}
+
+	// One GET, issued by Panorama's own image loader rather than by CEF: no CORS, no private-network preflight, and it
+	// works whether or not a panel has been opened. The sequence number is not decoration — Panorama caches image urls
+	// by string, so the same url twice is a cache hit and no request at all.
+	function announce(id) {
+		if (!id || id === ping.match || !ok(ui.ping)) return;
+		ping.match = id;
+		ping.seq = ping.seq + 1;
+		var url = LOCAL + "/seen?m=" + id + "&n=" + ping.seq;
+		try {
+			ui.ping.SetImage(url);
+			log("asked the companion for match " + id);
+		} catch (e) {
+			log("companion request refused: " + (e && e.message ? e.message : e));
+		}
+	}
+
+	// Look for the match id on a slow timer until it appears. The id is filled asynchronously with the match body, so
+	// asking once at load would announce nothing; asking every frame would walk the panel tree every frame.
+	function watch(tries) {
+		if (!bind()) return;
+		var id = matchId();
+		if (id) { announce(id); return; }
+		if (tries <= 0) return;
+		$.Schedule(PING_FIRST, function () { watch(tries - 1); });
 	}
 
 	// The match the page is showing. #MatchID is a Label the post-game page fills in (four copies, one per carousel
@@ -109,6 +146,8 @@ var PS2D = (function () {
 			log("no match id on the page yet, so the map cannot know which match to draw");
 			return;
 		}
+		// The watcher has usually announced this already; if it timed out before the body loaded, this is the catch.
+		announce(id);
 		// Same match while open: the button toggles closed. A different match: it navigates, because that is what
 		// "I switched match" means.
 		if (st.open && st.id === id) { close(); return; }
@@ -152,6 +191,7 @@ var PS2D = (function () {
 		return { open: function () {}, close: function () {}, matchId: function () { return ""; } };
 	}
 	log("ready, page is " + PAGE);
+	watch(PING_TRIES);
 
 	return { open: open, close: close, matchId: matchId };
 })();
