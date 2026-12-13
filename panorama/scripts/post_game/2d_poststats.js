@@ -1,0 +1,161 @@
+// 2D-POSTSTATS — the host, and the only code this mod ships.
+//
+// It draws nothing. The view is the hosted page; this file's job is to know which match is on the post-game page, put
+// that match in the URL, and create or destroy one CEF panel. Everything the map is — art, projection, trails, hero
+// icons, panes, timeline, copy, its own Close button — is the page, so a change there is a deploy, never a pak.
+//
+// TWO RULES THIS FILE EXISTS FOR, both learned live:
+//   1. THE PANEL IS CREATED ON OPEN AND DELETED ON CLOSE. A CEF surface is its own texture and kept painting under a
+//      collapsed parent, so the map came up on every open of the post-game screen. A panel that does not exist cannot
+//      paint: with the view closed, the native page is what is on screen, everywhere, until the button is pressed.
+//   2. THE MATCH GOES IN THE QUERY. Changing only a fragment (#m=) is a same-document navigation: nothing reloads and
+//      the old match stays up with its old clock. ?m= is a new document.
+
+var PS2D = (function () {
+	"use strict";
+
+	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
+	var VERSION = "3";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
+	var CLOSE_TITLE = "2DPS:CLOSE";
+
+	var root = null;
+	var ui = { open: null, view: null, wait: null, page: null };
+	var st = { url: "", id: "", open: false, timer: null };
+
+	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
+	function log(msg) { $.Msg("[2DPS] " + msg); }
+	function find(id) {
+		if (!ok(root)) return null;
+		var hit = root.FindChildTraverse(id);
+		return ok(hit) ? hit : null;
+	}
+
+	function bind() {
+		root = $.GetContextPanel();
+		ui.open = find("PSOpen");
+		ui.view = find("PSView");
+		ui.wait = find("PSWait");
+		if (!ok(ui.open) || !ok(ui.view) || !ok(ui.wait)) {
+			log("missing panels (open=" + ok(ui.open) + " view=" + ok(ui.view) + " wait=" + ok(ui.wait) + ")");
+			return false;
+		}
+		return true;
+	}
+
+	// The match the page is showing. #MatchID is a Label the post-game page fills in (four copies, one per carousel
+	// screen); the first one holding digits is the id. It is filled asynchronously, so this is asked at press time.
+	function matchId() {
+		var found = "";
+		function walk(panel, depth) {
+			if (found || !ok(panel) || depth > 24) return;
+			if (String(panel.id || "") === "MatchID") {
+				var hit = /(\d{6,20})/.exec(String(panel.text || ""));
+				if (hit) { found = hit[1]; return; }
+			}
+			var kids = panel.Children ? panel.Children() : [];
+			for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+		}
+		walk(root, 0);
+		return found;
+	}
+
+	function setWaiting(on) {
+		if (!ok(ui.wait)) return;
+		if (on) ui.wait.AddClass("PSWaiting");
+		else ui.wait.RemoveClass("PSWaiting");
+	}
+
+	function clearTimer() {
+		if (!st.timer) return;
+		$.CancelScheduled(st.timer);
+		st.timer = null;
+	}
+
+	// One panel, created when it is wanted. Its two subscriptions retire with it, which is why they are registered
+	// here and not once at load.
+	function ensurePage() {
+		if (ok(ui.page)) return ui.page;
+		ui.page = $.CreatePanel("CitadelHTMLPanel", ui.view, "PSPage");
+		if (!ok(ui.page)) { ui.page = null; return null; }
+		$.RegisterEventHandler("HTMLTitle", ui.page, function (panel, title) {
+			if (panel !== ui.page) return;
+			if (String(title || "").indexOf(CLOSE_TITLE) === 0) close();
+		});
+		$.RegisterEventHandler("HTMLFinishRequest", ui.page, function (panel) {
+			if (panel !== ui.page) return;
+			clearTimer();
+			setWaiting(false);
+			log("page finished loading");
+		});
+		return ui.page;
+	}
+
+	function dropPage() {
+		if (!ok(ui.page)) { ui.page = null; }
+		else {
+			var doomed = ui.page;
+			ui.page = null;
+			try { doomed.DeleteAsync(0); } catch (e) { log("could not delete the page panel: " + (e && e.message ? e.message : e)); }
+		}
+		st.url = "";
+		st.id = "";
+	}
+
+	function open() {
+		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
+		var id = matchId();
+		if (!id) {
+			log("no match id on the page yet, so the map cannot know which match to draw");
+			return;
+		}
+		// Same match while open: the button toggles closed. A different match: it navigates, because that is what
+		// "I switched match" means.
+		if (st.open && st.id === id) { close(); return; }
+
+		ui.view.AddClass("PSOn");           // visible BEFORE the panel exists, so CEF is given a real box
+		var panel = ensurePage();
+		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
+
+		var url = PAGE + "?v=" + VERSION + "&m=" + id;
+		st.url = url;
+		st.id = id;
+		st.open = true;
+		setWaiting(true);
+		try {
+			panel.SetURL(url);
+		} catch (e) {
+			log("SetURL refused: " + (e && e.message ? e.message : e));
+			setWaiting(false);
+		}
+		clearTimer();
+		st.timer = $.Schedule(WAIT_MS / 1000, function () {
+			st.timer = null;
+			setWaiting(false);
+			log("page did not answer within " + (WAIT_MS / 1000) + " s: " + url);
+		});
+		log("open " + id);
+	}
+
+	function close() {
+		if (!bind()) return;
+		dropPage();
+		setWaiting(false);
+		ui.view.RemoveClass("PSOn");
+		st.open = false;
+		clearTimer();
+		log("closed; the native page is back and the next press loads again");
+	}
+
+	if (!bind()) {
+		log("no host panels found; the post-game layout may have changed");
+		return { open: function () {}, close: function () {}, matchId: function () { return ""; } };
+	}
+	log("ready, page is " + PAGE);
+
+	return { open: open, close: close, matchId: matchId };
+})();
+
+// The layout's onactivate handlers resolve these by name in the layout's own script scope, so they are top level.
+function PSOpenPage() { if (PS2D) PS2D.open(); }
+function PSClosePage() { if (PS2D) PS2D.close(); }
