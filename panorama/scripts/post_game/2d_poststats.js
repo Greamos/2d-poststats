@@ -75,8 +75,21 @@ var PS2D = (function () {
 	function watch(tries) {
 		if (!bind()) return;
 		var id = matchId();
-		if (id) { announce(id); return; }
-		if (tries <= 0) return;
+		if (id) {
+			announce(id);
+			// THE ID CAN ARRIVE AFTER THE PANEL IS UP. Valve throttles this page, so a press with no id opens the map
+			// and the page asks which match; when the id turns up seconds later the panel is showing some other match
+			// and must switch, or the view quietly lies about what it is drawing. open() navigates because st.id no
+			// longer matches, and it still closes when the id is the same one.
+			if (st.open && st.id !== id) open();
+			return;
+		}
+		if (tries <= 0) {
+			// Still no id with the panel open: keep looking on a slow timer rather than giving up, because the id often
+			// arrives a few seconds after the page draws. One probe every two seconds walks the tree, not the frame.
+			if (st.open && !st.id) $.Schedule(2.0, function () { watch(1); });
+			return;
+		}
 		$.Schedule(PING_FIRST, function () { watch(tries - 1); });
 	}
 
@@ -142,12 +155,13 @@ var PS2D = (function () {
 	function open() {
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
 		var id = matchId();
-		if (!id) {
-			log("no match id on the page yet, so the map cannot know which match to draw");
-			return;
-		}
+		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
+		// little while before requesting more"), and when it does, #MatchID stays empty and the scoreboard is a retry
+		// card. The map never needed the rest of the page — only a number — so the panel opens anyway and the page
+		// asks for one. With an id this is exactly what it was before.
+		if (!id) log("no match id on this page; opening the map so it can ask for one");
 		// The watcher has usually announced this already; if it timed out before the body loaded, this is the catch.
-		announce(id);
+		if (id) announce(id);
 		// Same match while open: the button toggles closed. A different match: it navigates, because that is what
 		// "I switched match" means.
 		if (st.open && st.id === id) { close(); return; }
@@ -156,7 +170,7 @@ var PS2D = (function () {
 		var panel = ensurePage();
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
 
-		var url = PAGE + "?v=" + VERSION + "&m=" + id;
+		var url = PAGE + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "");
 		st.url = url;
 		st.id = id;
 		st.open = true;
@@ -173,7 +187,7 @@ var PS2D = (function () {
 			setWaiting(false);
 			log("page did not answer within " + (WAIT_MS / 1000) + " s: " + url);
 		});
-		log("open " + id);
+		log("open " + (id || "with no match id; the page will ask for one"));
 	}
 
 	function close() {

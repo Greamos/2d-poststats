@@ -1,0 +1,36 @@
+<!--
+  Valve's own citadel_hud_and_db_overlay.xml, re-emitted unchanged, plus one script include.
+
+  WHY THIS FILE IS OURS: the <Label id="ClientServerDebugStats"> below is the only place the client publishes
+  the match id during a match — it holds "MATCH: <id>", and 0 for a local match (bots, sandbox, hideout).
+  Panorama has no way to append to a layout, so a mod that wants to read it must own the whole file. The body
+  is the file Valve ships (build 6911, from SteamTracking/GameTracking-Deadlock) with nothing removed: every
+  panel, class and event is as it was, and the only addition is the script include.
+
+  The script watches that label and tells the local companion which match is running, which is how a match
+  gets fetched while it is still being played instead of after Valve's throttled post-game page finally
+  names it.
+-->
+<root>
+	<styles>
+		<include src="s2r://panorama/styles/base.vcss" />
+		<include src="s2r://panorama/styles/citadel_base_styles.vcss" />
+		<include src="s2r://panorama/styles/citadel_hud_and_db_overlay.vcss" />
+	</styles>
+	<scripts>
+		<include src="s2r://panorama/scripts/hud/2d_matchid.vjs" />
+	</scripts>
+	<CitadelOverlay class="HUDOverlay" hittest="false">
+		<CitadelClientStatus id="ClientStatus" hittest="false" hittestchildren="false" />
+		<Panel id="MutedPanel" class="LeftRightFlow" onmouseover="UIShowTextTooltip( #citadel_game_audio_muted );" onmouseout="UIHideTextTooltip()" hittest="false" hittestchildren="false">
+			<Panel class="MutedIcon" />
+		</Panel>
+		<Label id="ClientServerDebugStats" hittest="false" hittestchildren="false" />
+		<ToastManager id="ToastManager" hittest="false" toastduration="5.0s" maxtoastsvisible="3" />
+		<CitadelTooltipManager id="TooltipManager" hittest="false" />
+		<Panel class="QuittingOverlay" hittest="false">
+			<Panel class="QuittingOverlayLogoInner" hittest="false" />
+			<Panel class="QuittingOverlayLogoOutter" hittest="false" />
+		</Panel>
+	</CitadelOverlay>
+</root>
