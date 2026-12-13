@@ -1,0 +1,41 @@
+<!--
+  Valve's own citadel_db_page_profile_match_history.xml, re-emitted unchanged, plus one probe script.
+
+  WHY: the Career tab's match rows are built by script into the empty <Panel id="MatchListing" /> below, and the
+  markup carries no match id of its own — so whether a history row can tell us its id is a question about what
+  the client writes into those rows at runtime, not something readable from the file. This copy exists so a
+  script can look: it walks the listing, logs each row's ids, labels and onactivate handlers, and (once the shape
+  is known) can hand plausible match ids to the local companion the same way the HUD hook does.
+
+  Nothing is removed from Valve's file, and with the script absent the page behaves exactly as shipped.
+-->
+<root>
+	<styles>
+		<include src="s2r://panorama/styles/citadel_base_styles.vcss" />
+		<include src="s2r://panorama/styles/citadel_db_page_shared.vcss" />
+		<include src="s2r://panorama/styles/citadel_db_page_profile_match_history.vcss" />
+	</styles>
+	<scripts>
+		<include src="s2r://panorama/scripts/dashboard/2d_history.js" />
+	</scripts>
+	<CitadelProfilePageMatchHistory class="DashboardPage" oncancel="CitadelNavigateBack();" dashboardclass="isShowingProfileMatchHistoryPage">
+		<Panel id="MatchHistoryTitleBar">
+			<Panel class="MatchHistoryTitle">
+				<Label text="#Citadel_Profile_MatchHistory" />
+			</Panel>
+			<DropDown id="ModeFilter" dropdownbodyposition="100% 100%" />
+		</Panel>
+		<Panel id="MatchListingLoading">
+			<Label text="#Citadel_Profile_Loading" />
+		</Panel>
+		<Panel id="MatchListing" />
+		<Panel class="MatchHistoryFooter">
+			<Panel id="PrevMatchPage" class="MatchHistoryButton" onactivate="CitadelProfileHistoryPrevPage();">
+				<Label text="#Citadel_MatchPage_Prev" />
+			</Panel>
+			<Panel id="NextMatchPage" class="MatchHistoryButton" onactivate="CitadelProfileHistoryNextPage();">
+				<Label text="#Citadel_MatchPage_Next" />
+			</Panel>
+		</Panel>
+	</CitadelProfilePageMatchHistory>
+</root>
