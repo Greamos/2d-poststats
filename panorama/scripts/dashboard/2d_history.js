@@ -391,6 +391,11 @@
 	var saidCaps = false;
 	var saidKind = "";
 	var saidPress = false;
+	// BRISK ONLY WHILE THE POINTER IS INSIDE A HISTORY PANEL. The 5 Hz look exists to catch the tile under the pointer
+	// a moment before a press; the press itself is an event on the row, so nothing needs looking at while the pointer is
+	// somewhere else — and the Career page can stay loaded while a match is being played, which is why this is gated on
+	// the pointer being inside a container rather than on the page merely existing.
+	var brisk = false;
 
 	function say(text) { try { $.Msg("[2DPS-PTR] " + text); } catch (e) { /* no console */ } }
 	function ok(p) { return !!(p && p.IsValid && p.IsValid()); }
@@ -408,6 +413,7 @@
 			var box = null;
 			try { box = here.FindChildTraverse(OWNERS[o]); } catch (e) { box = null; }
 			if (!ok(box)) continue;
+			armContainer(box);
 			var n = 0;
 			try { n = box.GetChildCount ? box.GetChildCount() : 0; } catch (e) { n = 0; }
 			for (var i = 0; i < n && i < MAX_ROWS; i++) {
@@ -424,6 +430,18 @@
 			}
 		}
 		rows = out;
+	}
+
+	// Pointer in, brisk on; pointer out, brisk off. Armed once per container panel, marked with an attribute, and every
+	// call guarded: an event name this build does not know leaves the page exactly as it was, and the press listener —
+	// which is what the click path actually depends on — is untouched either way.
+	function armContainer(box) {
+		try {
+			if (box.GetAttribute && String(box.GetAttribute("2dps-enter", "") || "") === "1") return;
+			box.SetPanelEvent("onmouseover", function () { brisk = true; });
+			box.SetPanelEvent("onmouseout", function () { brisk = false; });
+			if (box.SetAttribute) box.SetAttribute("2dps-enter", "1");
+		} catch (e) { /* the slow look is the whole answer on a build without these events */ }
 	}
 
 	// A PRESS IS AN EVENT, NOT AN INFERENCE. `onactivate` on these rows is handled in native C++ — that is why the
@@ -649,7 +667,9 @@
 		} else if (!hit && lastKey) {
 			lastKey = "";
 		}
-		$.Schedule(rows.length ? EVERY : IDLE_EVERY, tick);
+		// 5 Hz only while the pointer is inside a history container; 2 s otherwise, and that is a panel read, not a
+		// request. Nothing here reaches the network except a hover that lands on a tile with numbers on it.
+		$.Schedule(brisk ? EVERY : IDLE_EVERY, tick);
 	}
 
 	$.Schedule(1.0, tick);
