@@ -37,7 +37,7 @@ function localAccountId(){
 	} catch (e) { return ""; }
 }
 	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
-	var VERSION = "155";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "156";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
@@ -52,7 +52,9 @@ function localAccountId(){
 
 	var root = null;
 	var ui = { open: null, view: null, wait: null, page: null, ping: null };
-	var st = { url: "", id: "", open: false, timer: null };
+	// `fixed` is one entry per (asked, reported) match pair: the page may be reopened once to correct a wrong
+	// document, never in a loop. See noteShown().
+	var st = { url: "", id: "", open: false, timer: null, fixed: {} };
 	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
@@ -133,6 +135,32 @@ function localAccountId(){
 		return found;
 	}
 
+	// THE PAGE SAYS WHICH MATCH IT DREW, and this compares it with what was asked for.
+	//
+	// This is the check the per-open nonce cannot make. The nonce (the `&n=` in the URL) is what forces CEF to treat
+	// every press as a document it has never seen, which is why a stale page cannot be served twice; but it is a
+	// prevention, and a prevention that silently stopped working would look exactly like a map that is correct for
+	// the previous match. The page names its id in the title once the record lands, so the claim is checkable.
+	//
+	// A mismatch closes and reopens ONCE with a fresh nonce, and is logged either way; `fixed` keeps that one retry
+	// from becoming a loop, keyed by the pair rather than cleared on close, so a later open of another match is
+	// still protected. The page's id is adopted when this script had none: that is the press-with-no-id case, where
+	// the panel opens on purpose and the page finds the match by itself.
+	function noteShown(id) {
+		if (!id) return;
+		if (!st.id) { st.id = id; log("the page named match " + id + " (this script had none)"); return; }
+		if (id === st.id) return;
+		var pair = st.id + ">" + id;
+		if (st.fixed[pair]) {
+			log("the page says match " + id + " but " + st.id + " was asked for; already reopened once, leaving it");
+			return;
+		}
+		st.fixed[pair] = 1;
+		log("the page drew match " + id + " while " + st.id + " was asked for: reopening once");
+		st.id = "";
+		open(true);   // the repair: a URL CEF has never seen
+	}
+
 	function setWaiting(on) {
 		if (!ok(ui.wait)) return;
 		if (on) ui.wait.AddClass("PSWaiting");
@@ -153,7 +181,16 @@ function localAccountId(){
 		if (!ok(ui.page)) { ui.page = null; return null; }
 		$.RegisterEventHandler("HTMLTitle", ui.page, function (panel, title) {
 			if (panel !== ui.page) return;
-			if (String(title || "").indexOf(CLOSE_TITLE) === 0) close();
+			var said = String(title || "");
+			if (said.indexOf(CLOSE_TITLE) === 0) { close(); return; }
+			// The page's own fault report. This script is the only thing on this screen that can reach console.log,
+			// so a broken page that used to be a blank panel is now a line with the error and its line number.
+			if (said.indexOf("2DPS-ERROR:") === 0 || said.indexOf("2DPS-REJECT:") === 0) {
+				log("the page reported " + said);
+				return;
+			}
+			var shown = /^2DPS:MATCH (\d{6,20})/.exec(said);
+			if (shown) noteShown(shown[1]);
 		});
 		$.RegisterEventHandler("HTMLFinishRequest", ui.page, function (panel) {
 			if (panel !== ui.page) return;
@@ -175,7 +212,7 @@ function localAccountId(){
 		st.id = "";
 	}
 
-	function open() {
+	function open(force) {
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
 		var id = matchId();
 		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
@@ -211,11 +248,19 @@ function localAccountId(){
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
 
 		var you = localAccountId();
-		// the nonce is the second cache buster and the reason it exists: ?v changes when the page changes, n changes every
-		// open, so opening the same match twice never reuses the document from the first time
-		nonce.seq = nonce.seq + 1;
+		/* THE NONCE IS A REPAIR, NOT A ROUTINE. The URL a press loads is `?v` (and the match), so the document is
+		   one CEF has already got: cached and instant, revalidated as a 304 when the hour is up. What forces a
+		   document CEF has never seen is `&n`, and it is added only when the page has just reported the WRONG match
+		   (noteShown below) — the one situation that proves the cached document cannot be trusted. Prevention where
+		   it is needed, none where it costs a round trip.
+		   This is safe because a stale document is now a detected fault rather than a silent lie: the page names the
+		   match it loaded in its title, and a mismatch reopens once with the nonce. */
 		var url = PAGE + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
-			(you ? "&you=" + encodeURIComponent(you) : "") + "&n=" + nonce.seq;
+			(you ? "&you=" + encodeURIComponent(you) : "");
+		if (force) {
+			nonce.seq = nonce.seq + 1;
+			url = url + "&n=" + nonce.seq;
+		}
 		st.url = url;
 		st.id = id;
 		st.open = true;
