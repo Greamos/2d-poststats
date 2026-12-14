@@ -15,17 +15,24 @@
 	"use strict";
 
 	var LOCAL = "http://127.0.0.1:47615";
-	var POLL = 2.0;          // the label changes once per match, so this is a slow watch, not a loop
+	var POLL = 2.0;          // in a match: one Localize plus a text compare, and the panel is remembered
+	// NOT IN A MATCH, LOOK LESS OFTEN. Finding the label costs a walk of the whole HUD tree when it is not there, and
+	// that is the only expensive thing this script does: on the menus it used to pay it every two seconds, forever.
+	// Ten seconds is still three looks a minute, and the id it is waiting for cannot appear in between without a map
+	// load, which rebuilds this layout anyway.
+	var POLL_IDLE = 10.0;
+	var found = null;        // the label panel, once found: a search per tick was the cost
 	var last = "";           // the last id told to the companion, so one match is one announcement
 	var ping = null;
 	var seq = 0;
+	var saidIdle = false;
 
 	function say(text) {
 		try { $.Msg("[2DPS-HUD] " + text); } catch (e) { /* no console */ }
 	}
 
 	// The label lives in this layout's own context, but be forgiving: walk up first, then look down.
-	function label() {
+	function search() {
 		try {
 			var here = $.GetContextPanel();
 			if (here && here.FindChildTraverse) {
@@ -37,6 +44,16 @@
 			if (up && up.FindChildTraverse) return up.FindChildTraverse("ClientServerDebugStats");
 		} catch (e) { /* not there yet */ }
 		return null;
+	}
+
+	// The label is looked up once and remembered: a live match rebuilds the layout, so a remembered panel that goes
+	// invalid is the signal to look again, and nothing else is.
+	function label() {
+		try {
+			if (found && found.IsValid && found.IsValid()) return found;
+		} catch (e) { found = null; }
+		found = search();
+		return found;
 	}
 
 	// "{s:match_id}" is the token the client fills; the rendered text is the fallback. "0" is a local match
@@ -76,12 +93,17 @@
 	}
 
 	function tick() {
-		var id = matchId();
+		var l = label();
+		var id = l ? matchId() : "";
 		if (id && id !== last) {
 			last = id;
 			tell(id);
+		} else if (!l && !saidIdle) {
+			// Once, so a session that never finds the label says so instead of being silently slow.
+			saidIdle = true;
+			say("no #ClientServerDebugStats on this layout; looking every " + POLL_IDLE + " s");
 		}
-		$.Schedule(POLL, tick);
+		$.Schedule(l ? POLL : POLL_IDLE, tick);
 	}
 
 	$.Schedule(1.0, tick);

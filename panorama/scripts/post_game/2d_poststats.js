@@ -37,7 +37,7 @@ function localAccountId(){
 	} catch (e) { return ""; }
 }
 	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
-	var VERSION = "160";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "161";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
