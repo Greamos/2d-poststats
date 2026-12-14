@@ -14,8 +14,30 @@
 var PS2D = (function () {
 	"use strict";
 
+	// THE ?v IS A CACHE BUSTER, NOT A VERSION. CEF keeps the page it last loaded, so without a changing query the
+	// panel keeps showing whatever was published the first time it opened - the page gets better and the game never
+	// sees it. Bump this integer with every publish of replay.html.
+	// No query here: the URL is built once, below, from PAGE + VERSION + the match + who you are. A query
+	// written into the constant and a query appended afterwards produce "?v=1?v=2", which parses by luck.
+
+// WHO YOU ARE, from the engine. The page can open on the local player only if something names him, and the record
+// carries account ids, not "you". SteamID64 minus the individual-account base is the Deadlock account id. Every step
+// is guarded: on a build that does not expose GetLocalPlayerInfo this returns "" and the page uses its own stored
+// setting instead, so nothing breaks by trying.
+function localAccountId(){
+	try {
+		var info = null;
+		if (typeof Game !== "undefined" && Game.GetLocalPlayerInfo) info = Game.GetLocalPlayerInfo();
+		var sid = info && (info.player_steam_id || info.steam_id || info.xuid);
+		if (!sid && typeof Game !== "undefined" && Game.GetLocalPlayerID) sid = Game.GetLocalPlayerID();
+		var n = Number(sid);
+		if (!isFinite(n) || n <= 0) return "";
+		if (n > 76561197960265728) n = n - 76561197960265728;   // a SteamID64, not an account id
+		return String(n);
+	} catch (e) { return ""; }
+}
 	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
-	var VERSION = "3";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "155";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
@@ -24,6 +46,7 @@ var PS2D = (function () {
 	// which match the post-game screen is showing — the download then happens while the user is reading the
 	// scoreboard instead of after the press.
 	var LOCAL = "http://127.0.0.1:47615";
+	var nonce = { seq: 0 };
 	var PING_FIRST = 1.5;  // seconds before the first look: the match body has not loaded at layout time
 	var PING_TRIES = 20;   // 30 s of looking, which is how long a cold post-game screen can take to name its match
 
@@ -162,15 +185,37 @@ var PS2D = (function () {
 		if (!id) log("no match id on this page; opening the map so it can ask for one");
 		// The watcher has usually announced this already; if it timed out before the body loaded, this is the catch.
 		if (id) announce(id);
+
+		// ESC IS A CLOSE THIS SCRIPT NEVER SEES. The game closes its own post-game screen and takes the panel with it,
+		// while this script still believes the page is open — so the next press reused a panel CEF had already torn down
+		// and played the previous match, and only the page's own cancel (which calls close() and deletes the panel)
+		// started a fresh one. The class, not the flag, says whether anything is actually on screen.
+		var onScreen = !!(ui.view && ui.view.BHasClass && ui.view.BHasClass("PSOn"));
+		if (st.open && !onScreen) {
+			log("the screen went away without this script (Esc): forgetting the old page");
+			dropPage();
+			st.open = false;
+		}
+
 		// Same match while open: the button toggles closed. A different match: it navigates, because that is what
 		// "I switched match" means.
 		if (st.open && st.id === id) { close(); return; }
 
+		/* EVERY OTHER OPEN STARTS FROM A NEW PANEL. SetURL on a panel that already holds a document is not guaranteed to
+		   navigate — the same URL is certainly a no-op, and a hidden or half-torn one can be as well — and a silent no-op
+		   here is the map showing the last match. Deleting first is what the working cancel path always did. */
+		dropPage();
+		st.open = false;
 		ui.view.AddClass("PSOn");           // visible BEFORE the panel exists, so CEF is given a real box
 		var panel = ensurePage();
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
 
-		var url = PAGE + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "");
+		var you = localAccountId();
+		// the nonce is the second cache buster and the reason it exists: ?v changes when the page changes, n changes every
+		// open, so opening the same match twice never reuses the document from the first time
+		nonce.seq = nonce.seq + 1;
+		var url = PAGE + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
+			(you ? "&you=" + encodeURIComponent(you) : "") + "&n=" + nonce.seq;
 		st.url = url;
 		st.id = id;
 		st.open = true;
