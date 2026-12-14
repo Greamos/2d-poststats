@@ -18,7 +18,7 @@
 		<include src="s2r://panorama/styles/citadel_hud_and_db_overlay.vcss" />
 	</styles>
 	<scripts>
-		<include src="s2r://panorama/scripts/hud/2d_matchid.vjs" />
+		<include src="s2r://panorama/scripts/hud/2d_matchid.vjs_c" />
 	</scripts>
 	<CitadelOverlay class="HUDOverlay" hittest="false">
 		<CitadelClientStatus id="ClientStatus" hittest="false" hittestchildren="false" />

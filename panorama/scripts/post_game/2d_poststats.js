@@ -37,7 +37,7 @@ function localAccountId(){
 	} catch (e) { return ""; }
 }
 	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
-	var VERSION = "156";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "160";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
@@ -54,7 +54,9 @@ function localAccountId(){
 	var ui = { open: null, view: null, wait: null, page: null, ping: null };
 	// `fixed` is one entry per (asked, reported) match pair: the page may be reopened once to correct a wrong
 	// document, never in a loop. See noteShown().
-	var st = { url: "", id: "", open: false, timer: null, fixed: {} };
+	// `auto` is the same one-shot idea for the page's own failure card: a throttled page is opened on once, and that
+	// is the end of it for this page lifetime. See failureCard().
+	var st = { url: "", id: "", open: false, timer: null, fixed: {}, auto: false };
 	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
@@ -82,16 +84,39 @@ function localAccountId(){
 	// One GET, issued by Panorama's own image loader rather than by CEF: no CORS, no private-network preflight, and it
 	// works whether or not a panel has been opened. The sequence number is not decoration — Panorama caches image urls
 	// by string, so the same url twice is a cache hit and no request at all.
+	// `&you=` rides along: the helper learns whose match history to keep warm from it, and a fresh install has no other
+	// way to be told. An older helper ignores a parameter it does not read.
 	function announce(id) {
 		if (!id || id === ping.match || !ok(ui.ping)) return;
 		ping.match = id;
 		ping.seq = ping.seq + 1;
-		var url = LOCAL + "/seen?m=" + id + "&n=" + ping.seq;
+		var you = localAccountId();
+		var url = LOCAL + "/seen?m=" + id + "&n=" + ping.seq + (you ? "&you=" + encodeURIComponent(you) : "");
 		try {
 			ui.ping.SetImage(url);
 			log("asked the companion for match " + id);
 		} catch (e) {
 			log("companion request refused: " + (e && e.message ? e.message : e));
+		}
+	}
+
+	// WHICH TILE WAS PRESSED, when this page cannot name the match.
+	//
+	// Valve's throttle leaves #MatchID empty, so every route to an id inside this page is empty too. The tiles on the
+	// Career page carry no id and no handler — their click is native C++ — but they do carry their own text, and that
+	// text names the match (duration and souls, resolved by the companion against the account's own history). The one
+	// thing the game cannot tell anybody is which tile the pointer was on; the dashboard probe reports that, and this
+	// is the press that makes it a click: it fires exactly when a page opens with no id, which is exactly the case that
+	// used to show Valve's retry card with the wrong match behind it.
+	function claimClick() {
+		if (!ok(ui.ping)) return;
+		ping.seq = ping.seq + 1;
+		var you = localAccountId();
+		try {
+			ui.ping.SetImage(LOCAL + "/claim?n=" + ping.seq + (you ? "&you=" + encodeURIComponent(you) : ""));
+			log("no match id: asking the companion which tile was pressed");
+		} catch (e) {
+			log("claim refused: " + (e && e.message ? e.message : e));
 		}
 	}
 
@@ -109,9 +134,27 @@ function localAccountId(){
 			if (st.open && st.id !== id) open();
 			return;
 		}
+		// THE FAILURE CARD IS A PRESS THE USER CANNOT MAKE. Throttled, the page never fills #MatchID, so everything
+		// above is a no-op and the screen sits on its retry card until the user finds our button in the corner. One
+		// open is enough to spare them that: the panel opens with no match, which is the path a press with no id
+		// already takes, and the page asks for one from there.
+		//
+		// Note what this deliberately does not do. It does not return, so the ping loop keeps its own schedule and the
+		// slow probe above still catches an id that finally lands; and `st.auto` makes this one open per page
+		// lifetime, not one per probe, so a user who closes the map on a throttled page has closed it — the next look
+		// two seconds later does not reopen it. Nothing here fires when the card is absent.
+		if (!st.auto && failureCard()) {
+			st.auto = true;
+			if (!st.open) {
+				log("the game is throttling match details; opening the map instead of its retry card");
+				open();
+			}
+		}
 		if (tries <= 0) {
 			// Still no id with the panel open: keep looking on a slow timer rather than giving up, because the id often
 			// arrives a few seconds after the page draws. One probe every two seconds walks the tree, not the frame.
+			// Between this branch and `st.auto` there is no other watch running: a card that appears later than the
+			// 30 s of tries is not opened on by itself, and the button is still the way in.
 			if (st.open && !st.id) $.Schedule(2.0, function () { watch(1); });
 			return;
 		}
@@ -120,7 +163,34 @@ function localAccountId(){
 
 	// The match the page is showing. #MatchID is a Label the post-game page fills in (four copies, one per carousel
 	// screen); the first one holding digits is the id. It is filled asynchronously, so this is asked at press time.
+	//
+	// AND THE ENGINE USUALLY SAYS IT FIRST. When a match's details are asked for, the client dispatches
+	// `CitadelShowMatchDetails` with the match id to every Panorama context — which is how Deadlock-Custom-Match-History
+	// opens a match by id in the other direction (`$.DispatchEvent` with the same name). That event arrives even when
+	// Valve's throttle leaves every #MatchID empty, so it is the first answer and the label is the fallback.
+	var named = { id: "", at: 0 };
+	function onNamed(id) {
+		var text = String(id === undefined || id === null ? "" : id);
+		if (!/^[1-9]\d{5,19}$/.test(text)) return;
+		if (named.id === text) return;
+		named.id = text;
+		named.at = Date.now();
+		log("the engine named match " + text + " (CitadelShowMatchDetails)");
+		announce(text);
+		// A panel already open on another match must switch: the label never said which match this was, so nothing
+		// above would have noticed.
+		if (st.open && st.id !== text) open();
+	}
+	try {
+		$.RegisterForUnhandledEvent("CitadelShowMatchDetails", function (a, b) { onNamed(a !== undefined && a !== null ? a : b); });
+		$.RegisterForUnhandledEvent("CitadelMatchDetailsUpdated", function (a, b) { onNamed(a !== undefined && a !== null ? a : b); });
+		log("listening for the engine's own match id");
+	} catch (e) {
+		log("the engine's id event is not available here: " + (e && e.message ? e.message : e));
+	}
+
 	function matchId() {
+		if (named.id) return named.id;
 		var found = "";
 		function walk(panel, depth) {
 			if (found || !ok(panel) || depth > 24) return;
@@ -133,6 +203,34 @@ function localAccountId(){
 		}
 		walk(root, 0);
 		return found;
+	}
+
+	// THE PAGE'S OWN FAILURE CARD, and whether it is on screen. When Valve throttles match details the post-game page
+	// stops trying and draws a card that says so instead of a scoreboard: a Panel class="AsyncFailureContainer"
+	// holding a Label class="ErrorMsg" bound to {s:match_load_error} and a Button id="RetryButton" whose handler is
+	// CitadelPostGameRetry. That card is the honest signal that this page will never name a match — a page that is
+	// merely slow looks identical until it is not — so it is what this script watches for, by id, and never by a
+	// timeout of our own invention.
+	//
+	// A HIDDEN CARD IS NOT A FAILURE. The button and its container can both sit in the tree while the scoreboard is
+	// fine, so IsVisible() decides, and the class is asked of the button and then of its immediate ancestors because
+	// the button may not carry it itself. Every call is guarded and a throw reads as "no card": a false negative only
+	// costs the press the user was already going to make, while a false positive would throw the map over a page that
+	// was working, which is the one outcome worth avoiding here.
+	function failureCard() {
+		var button = find("RetryButton");
+		if (!ok(button)) return false;
+		try {
+			if (button.IsVisible && !button.IsVisible()) return false;
+		} catch (e) { return false; }
+		var node = button;
+		for (var i = 0; i < 4 && ok(node); i++) {
+			try {
+				if (node.BHasClass && node.BHasClass("AsyncFailureContainer")) return true;
+			} catch (e) { return false; }
+			try { node = node.GetParent ? node.GetParent() : null; } catch (e) { return false; }
+		}
+		return false;
 	}
 
 	// THE PAGE SAYS WHICH MATCH IT DREW, and this compares it with what was asked for.
@@ -222,6 +320,10 @@ function localAccountId(){
 		if (!id) log("no match id on this page; opening the map so it can ask for one");
 		// The watcher has usually announced this already; if it timed out before the body loaded, this is the catch.
 		if (id) announce(id);
+		// No id means no announcement above, and no way for the helper to know what this page is about — unless it is
+		// told which tile the person pressed on the Career page. One claim per open, before the panel exists, so the
+		// click is already recorded by the time the page asks what to draw.
+		else claimClick();
 
 		// ESC IS A CLOSE THIS SCRIPT NEVER SEES. The game closes its own post-game screen and takes the panel with it,
 		// while this script still believes the page is open — so the next press reused a panel CEF had already torn down
@@ -236,7 +338,12 @@ function localAccountId(){
 
 		// Same match while open: the button toggles closed. A different match: it navigates, because that is what
 		// "I switched match" means.
-		if (st.open && st.id === id) { close(); return; }
+		// NO ID IS ITS OWN ANSWER NOW. Two presses on a throttled page both have no id, and `st.id === id` used to
+		// read "" === "" and toggle closed by luck; once the page had named itself, the second press reopened the
+		// same match instead. Both are the same button, so both close it, and a different match still navigates.
+		// `force` is the repair below and never a press: it reopens a document that drew the wrong match, and a repair
+		// that closed the panel because the page still has no id would be the opposite of one.
+		if (!force && st.open && (!id || st.id === id)) { close(); return; }
 
 		/* EVERY OTHER OPEN STARTS FROM A NEW PANEL. SetURL on a panel that already holds a document is not guaranteed to
 		   navigate — the same URL is certainly a no-op, and a hidden or half-torn one can be as well — and a silent no-op
@@ -294,7 +401,11 @@ function localAccountId(){
 		log("no host panels found; the post-game layout may have changed");
 		return { open: function () {}, close: function () {}, matchId: function () { return ""; } };
 	}
-	log("ready, page is " + PAGE);
+	// The instance token is a diagnostic and nothing else: the game shows this page again for the next match, and
+	// whether that is a new layout instance or the old one re-bound decides how a second click behaves. A new token per
+	// click means "start from scratch"; the same token twice means this script's state survives into a different match,
+	// which is a bug of its own.
+	log("ready, page is " + PAGE + " (instance " + Date.now() + ")");
 	watch(PING_TRIES);
 
 	return { open: open, close: close, matchId: matchId };

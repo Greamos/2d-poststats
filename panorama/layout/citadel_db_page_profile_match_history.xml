@@ -16,7 +16,7 @@
 		<include src="s2r://panorama/styles/citadel_db_page_profile_match_history.vcss" />
 	</styles>
 	<scripts>
-		<include src="s2r://panorama/scripts/dashboard/2d_history.js" />
+		<include src="s2r://panorama/scripts/dashboard/2d_history.vjs_c" />
 	</scripts>
 	<CitadelProfilePageMatchHistory class="DashboardPage" oncancel="CitadelNavigateBack();" dashboardclass="isShowingProfileMatchHistoryPage">
 		<Panel id="MatchHistoryTitleBar">
