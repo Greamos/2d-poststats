@@ -53,7 +53,7 @@ function localAccountId(){
 		"https://greamos.github.io/deadlock-postgame-map/replay.html",          // 0 — ours: the map, the timeline, the pane
 		"https://absolutesage.github.io/deadlock-postgame-map/design/tracker/"  // 1 — Sage's: the tracker he published
 	];
-	var VERSION = "179";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "180";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	// WHICH BOARD AN AUTOMATIC OPEN LANDS ON. Three paths reopen without a press: the id arriving late (watch), the
@@ -123,8 +123,63 @@ function localAccountId(){
 		}
 	}
 
-	// WHICH TILE WAS PRESSED, when this page cannot name the match.
+	// THE BOARD IN THE QUERY, when the game's own scoreboard has been read for this match.
 	//
+	// `2d_native.js` walks the post-game panels and leaves the result in `$.PS2DBoard` — the one thing Panorama lets two
+	// scripts in one layout share (FINDINGS §20). This packs it for the URL, because the URL is the only channel the
+	// page has: ~1 KB a match against the 2.8 KB of the pak's own JSON, since a row is eleven numbers and a name and no
+	// key is repeated 12 times. The page decodes it into the document shape it already draws, so the board, the table,
+	// the player tab and the versus tab read the game's own numbers immediately and the box's parse replaces them when
+	// it lands.
+	//
+	// WHY NOT A SEPARATE MESSAGE. A CEF panel gives the host exactly one channel back (the title) and no channel in.
+	// `SetURL` is the in-channel, so the payload that has to reach the page travels in it; a nonce, a match and a
+	// capture are all just query, and the page reads `?v`, `?m`, `?you`, `?t` and now `?g` by the same rule.
+	//
+	// The name is the only free text, so it is percent-encoded and `~` is escaped by hand: `encodeURIComponent` leaves
+	// `~` alone, and `~` is the field separator here.
+	function boardParam(id) {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { board = null; }
+		if (!board || !board.doc || !id || String(board.id) !== String(id)) return "";
+		var mi = board.doc.match_info || {}, players = mi.players || [];
+		if (!players.length) return "";
+		/* THE SLOT IS NUMBERED HERE, NOT TRUSTED. `player_slot` is 0..11 in the provider's convention and this format
+		   depends on that — the page reads a slot below 6 as the first team — but a document from the game's own
+		   log carries 0..5 twice, once per team (`tools/capture_from_log.py` still does). Counting each team's rows
+		   in the order they arrive is exact for either source, and it is the only numbering the twelve rows need. */
+		var seen = [0, 0], rows = [];
+		for (var i = 0; i < players.length; i++) {
+			var p = players[i] || {};
+			var team = num(p.team) === 1 ? 1 : 0;
+			var slot = team * 6 + seen[team]++;
+			if (slot > 11) continue;
+			var name = p.personaname
+				? encodeURIComponent(String(p.personaname)).replace(/~/g, "%7E")
+				: "";
+			rows.push([
+				slot, num(p.account_id), num(p.hero_id), num(p.net_worth), num(p.kills),
+				num(p.deaths), num(p.assists), num(p.player_damage), num(p.objective_damage),
+				num(p.player_healing), num(p.mvp_rank), name
+			].join(","));
+		}
+		var score = mi.team_score || [];
+		var payload = [
+			"1", num(mi.match_id || id), num(mi.duration_s),
+			(mi.winning_team === null || mi.winning_team === undefined) ? "-1" : num(mi.winning_team),
+			score.length === 2 ? num(score[0]) : "",
+			score.length === 2 ? num(score[1]) : "",
+			num(board.at), rows.join(";")
+		].join("~");
+		return "&g=" + encodeURIComponent(payload);
+	}
+
+	function num(value) {
+		var n = Number(value);
+		return isFinite(n) ? Math.round(n) : 0;
+	}
+
+	// WHICH TILE WAS PRESSED, when this page cannot name the match.	//
 	// Valve's throttle leaves #MatchID empty, so every route to an id inside this page is empty too. The tiles on the
 	// Career page carry no id and no handler — their click is native C++ — but they do carry their own text, and that
 	// text names the match (duration and souls, resolved by the companion against the account's own history). The one
@@ -422,7 +477,10 @@ function localAccountId(){
 		try { $.DPSPressedSpot = ""; } catch (e) { /* no shared scope */ }
 		var url = DESIGNS[which] + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
 			(you ? "&you=" + encodeURIComponent(you) : "") +
-			(carry ? "&t=" + encodeURIComponent(carry) : "");
+			(carry ? "&t=" + encodeURIComponent(carry) : "") +
+			// the game's own scoreboard, on our board only: Sage's page reads `?m` and nothing else, and a query it
+			// does not use is a longer URL for nobody's benefit
+			(which === 0 && id ? boardParam(id) : "");
 		if (force) {
 			nonce.seq = nonce.seq + 1;
 			url = url + "&n=" + nonce.seq;

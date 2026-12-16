@@ -1,4 +1,4 @@
-// 2D-POSTSTATS — read the game's own post-game screen, and hand it to the helper.
+// 2D-POSTSTATS — read the game's own post-game screen, and hand it to the panel.
 //
 // WHY THIS FILE EXISTS. The map draws a match out of documents, and those documents came from
 // api.deadlock-api.com, whose Steam bucket is two requests an hour. When that window was spent, the panel opened with
@@ -18,20 +18,18 @@
 // rather than letting a reader assume a missing band means a lost one. `tools/capture_from_log.py` already rebuilds
 // those columns from the board's own log lines, and the helper serves whichever document it has.
 //
-// THE TRANSFER. The payload travels in the query string of an `Image` request, which is the one channel this page has
-// (Panorama's image loader: no CORS, no private-network preflight, and it works before any panel is opened). So the
-// document is sliced and each slice is its own request with an index — indexed rather than appended, because a part
-// sent twice must overwrite itself instead of landing in the middle of the document twice.
+// THE TRANSFER. The board becomes a shared global (`$.PS2DBoard`), which `2d_poststats.js` reads while it builds the
+// panel URL and packs into that URL's query — the panel is created by this same script, so the board and the URL are
+// one act and no channel is needed between them. This replaced a sliced `Image` request to a local companion on
+// 127.0.0.1:47615, which worked and delivered the board to a helper that was retired on 2026-12-16: with no helper the
+// read succeeded, logged twelve rows, and nothing reached the screen.
 
 var N2D = (function () {
 	"use strict";
 
-	var LOCAL = "http://127.0.0.1:47615";
 	var TAG = "[2NATIVE]";
 	var POLL_S = 1.5;   // the page fills asynchronously; a walk per frame would walk the screen every frame
 	var TRIES = 40;     // about a minute of looking, which is longer than the native page takes to settle
-	var CHUNK = 1400;   // characters per request: an Image carries its payload in the query string, and a URL is
-	                    // fine to roughly 8 KB once percent-encoding has expanded it
 
 	// The seven stats a row publishes, and the token each one is read from. `heal` is healing *and* barrier in the
 	// stock figure, which is why the split below is read too: the page wants the two apart.
@@ -60,7 +58,6 @@ var N2D = (function () {
 		return out.join("|");
 	})();
 
-	var ping = null;
 	var sent = {};        // signature -> 1: a board is sent once, not once per poll
 	var named = "";       // the engine's own word for which match this is, for the log line
 	var watchTimer = null;
@@ -239,40 +236,25 @@ var N2D = (function () {
 		};
 	}
 
-	function image() {
-		if (ok(ping)) return ping;
-		ping = $.CreatePanel("Image", $.GetContextPanel(), "N2DPing");
-		if (!ok(ping)) { ping = null; return null; }
-		ping.hittest = false;
-		ping.style.width = "1px";
-		ping.style.height = "1px";
-		ping.style.opacity = "0";
-		return ping;
-	}
-
 	function send(id, doc) {
-		var text = JSON.stringify(doc);
-		var parts = [], i;
-		for (i = 0; i < text.length; i += CHUNK) parts.push(text.substring(i, i + CHUNK));
-		if (!parts.length) { say("nothing to send"); return; }
-		if (parts.length > 96) { say("capture is " + text.length + " B; too big to send, dropped"); return; }
-		say("sending " + text.length + " B for match " + id + " in " + parts.length + " part(s)");
-		for (i = 0; i < parts.length; i++) queue(id, i, parts.length, parts[i]);
-	}
+		/* WHERE THIS GOES NOW. It used to go to a local companion on 127.0.0.1:47615, in query-string parts on an
+		   Image request, and that was the whole delivery: the helper stored the capture and served it back as the
+		   match's document. The companion is retired (2026-12-16), so on a machine without one the board was read,
+		   logged — `the board is readable: match … 12 rows` — and then thrown away, which is the one thing a reader
+		   could not see: the panels had every number and the map said "no source".
 
-	// Each part is its own request a moment apart, and the server joins them by index. The sequence is not decoration:
-	// Panorama caches image urls by string, so an identical url twice is a cache hit and no request at all.
-	function queue(id, index, total, part) {
-		$.Schedule(0.1 + index * 0.1, function () {
-			var panel = image();
-			if (!panel) { say("could not create the sending panel"); return; }
-			try {
-				panel.SetImage(LOCAL + "/capture?m=" + id + "&i=" + index + "&n=" + total +
-					"&d=" + encodeURIComponent(part));
-			} catch (e) {
-				say("part " + index + " refused: " + (e && e.message ? e.message : e));
-			}
-		});
+		   The delivery is the SHARED GLOBAL, and it is enough because the two files travel together:
+		   `2d_poststats.js` reads `$.PS2DBoard` while it builds the panel URL and puts the board in the query
+		   (compact, ~1 KB a match), and the page decodes it into the document shape it already draws. No helper, no
+		   provider, no replay, and nothing written anywhere. A Panorama global is the one thing that crosses between
+		   two scripts in one layout (FINDINGS §20), which is why this is a global and not an event. */
+		var at = Date.now();
+		try {
+			$.PS2DBoard = { id: String(id), at: at, doc: doc };
+		} catch (e) {
+			say("the shared global refused the board: " + (e && e.message ? e.message : e));
+		}
+		say("the board is in hand for match " + id + "; the panel's URL carries it");
 	}
 
 	// The board is ready when both teams parse and the match names itself. One signature per match and roster, so a
