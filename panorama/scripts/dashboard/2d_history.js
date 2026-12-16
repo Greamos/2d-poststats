@@ -478,6 +478,21 @@
 	// with the id in a header (a 1px Image cannot read a body), and the post-game page that the game is about to open
 	// will find that claim waiting for it — which is the whole point, because a throttled page never names a match.
 	function press(spot, where) {
+		// THE TILE'S OWN TEXT, LEFT WHERE THE NEXT PAGE CAN READ IT. A throttled row carries no navigate id
+		// (`listing: 16 row(s), 0 with a navigate id`), but (duration, souls) picks one match out of a player's history,
+		// and this is the only place that knows which tile was pressed.
+		//
+		// A GLOBAL, NOT AN EVENT. `$.DispatchEvent` refuses any name the engine has not registered — measured
+		// 2026-12-16: "Invalid event name to DispatchEvent ('2DPSRowPressed')" — and `$.RegisterForUnhandledEvent`
+		// refuses the same way, so a custom broadcast does not exist here. `$.persistentStorage` does not exist either.
+		// What does exist is the one global scope Panorama shares across its layouts, so the post-game script reads
+		// this value when it builds the URL.
+		try {
+			$.DPSPressedSpot = String((spot.hero || "") + "|" + (spot.dur || "") + "|" + (spot.souls || "") +
+				"|" + (spot.when || "") + "|" + (spot.result || ""));
+		} catch (e) {
+			say("could not share the pressed tile: " + e);
+		}
 		try {
 			if (!ping) {
 				ping = $.CreatePanel("Image", ctx(), "PSPointerPing");

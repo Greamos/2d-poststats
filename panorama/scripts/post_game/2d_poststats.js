@@ -53,9 +53,16 @@ function localAccountId(){
 		"https://greamos.github.io/deadlock-postgame-map/replay.html",          // 0 — ours: the map, the timeline, the pane
 		"https://absolutesage.github.io/deadlock-postgame-map/design/tracker/"  // 1 — Sage's: the tracker he published
 	];
-	var VERSION = "175";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	var VERSION = "179";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
+	// WHICH BOARD AN AUTOMATIC OPEN LANDS ON. Three paths reopen without a press: the id arriving late (watch), the
+	// engine naming a different match (onNamed), and the repair after the page reports the wrong match (noteShown).
+	// They all open OURS. They used to pass `st.src` — the board last pressed — so one press on Sage's button made
+	// every later automatic reopen put his page on screen: a site opening itself, which is not something a corner
+	// button should be able to cause. A press is now the only way into his board, and `st.src` is kept for the toggle
+	// alone, so pressing the same button twice still closes whatever is up.
+	var AUTO_SRC = 0;
 
 	// THE LOCAL COMPANION (docs/PLAN_COMPANION.md). Optional by design: nothing on screen changes if it is not
 	// running, and the page itself decides whether to read from it. This file only tells it, as early as possible,
@@ -147,7 +154,8 @@ function localAccountId(){
 			// and the page asks which match; when the id turns up seconds later the panel is showing some other match
 			// and must switch, or the view quietly lies about what it is drawing. open() navigates because st.id no
 			// longer matches, and it still closes when the id is the same one.
-			if (st.open && st.id !== id) open(st.src);
+			// A switch is not a press, so it lands on our board and never on Sage's (see AUTO_SRC).
+			if (st.open && st.id !== id) open(AUTO_SRC);
 			return;
 		}
 		// THE FAILURE CARD IS A PRESS THE USER CANNOT MAKE. Throttled, the page never fills #MatchID, so everything
@@ -185,6 +193,16 @@ function localAccountId(){
 	// opens a match by id in the other direction (`$.DispatchEvent` with the same name). That event arrives even when
 	// Valve's throttle leaves every #MatchID empty, so it is the first answer and the label is the fallback.
 	var named = { id: "", at: 0 };
+	// The last tile pressed on a Career page, and when: hero|duration|souls|date|result. Passed to the page only when
+	// nothing else named this match — and consumed by that one open, because the quantity here is a press, not a
+	// period. A timer was the first draft and it was wrong both ways: a press that opened nothing (a tile that does
+	// not navigate, or a panel closed with Esc before the page asked) left a spot lying around for a later open to
+	// pick up, and the only thing standing between that and the wrong match was an arbitrary 120 s.
+	//
+	// One press, one open: `pressedSpot` is cleared the moment it is written into a URL. A second press sets a fresh
+	// one, so clicking the wrong tile, closing, and clicking another simply replaces it. The window stays only as a
+	// last guard against a press whose open arrived absurdly late.
+	function sharedSpot() { try { return String(($.DPSPressedSpot || "") + ""); } catch (e) { return ""; } }
 	function onNamed(id) {
 		var text = String(id === undefined || id === null ? "" : id);
 		if (!/^[1-9]\d{5,19}$/.test(text)) return;
@@ -195,7 +213,8 @@ function localAccountId(){
 		announce(text);
 		// A panel already open on another match must switch: the label never said which match this was, so nothing
 		// above would have noticed.
-		if (st.open && st.id !== text) open(st.src);
+		// Same rule as watch(): the engine naming a match is not a press, so it opens our board.
+		if (st.open && st.id !== text) open(AUTO_SRC);
 	}
 	try {
 		$.RegisterForUnhandledEvent("CitadelShowMatchDetails", function (a, b) { onNamed(a !== undefined && a !== null ? a : b); });
@@ -207,6 +226,13 @@ function localAccountId(){
 
 	function matchId() {
 		if (named.id) return named.id;
+		// THE CAREER ROW'S OWN ID, when nothing else has named this page. The history script reads the id off the row
+		// the person pressed and leaves it in Panorama's store; that is the whole reason a click on a past match used
+		// to need the companion to say which row it was. Nothing is asked of the companion here — if the store answers,
+		// this is the same id the row's own navigate call carried.
+		// The last resort that needs nothing installed: the tile the reader pressed, whose own text the history script
+		// left in the shared global. It is passed on to the page, which resolves it against the account's history.
+		// Nothing is resolved here — this script has no business inventing an id.
 		var found = "";
 		function walk(panel, depth) {
 			if (found || !ok(panel) || depth > 24) return;
@@ -272,7 +298,7 @@ function localAccountId(){
 		st.fixed[pair] = 1;
 		log("the page drew match " + id + " while " + st.id + " was asked for: reopening once");
 		st.id = "";
-		open(st.src, true);   // the repair: a URL CEF has never seen, on the board that reported the mismatch
+		open(AUTO_SRC, true);   // the repair: a URL CEF has never seen, on our board — a repair runs without a press
 	}
 
 	function setWaiting(on) {
@@ -327,9 +353,13 @@ function localAccountId(){
 	}
 
 	// `src` picks the board (see DESIGNS): a press on the bottom-right button is ours, a press on the bottom-left one is
-	// Sage's, and every path that reopens on purpose — a late id, the engine naming a different match, the repair below —
-	// passes the board that is already up, so a repair never silently changes which design is being looked at.
-	function open(src, force) {
+	// Sage's. Every path that reopens on purpose — a late id, the engine naming a different match, the repair below —
+	// passes AUTO_SRC instead, because none of them is a press: an automatic reopen lands on our board, and Sage's page
+	// appears only because someone pressed his button.
+	// `manual` says a person pressed one of our two buttons, which is not a press on a Career tile: a spot left over from
+	// an earlier tile must not ride that open, because the reader asked for a board and not for a match they clicked a
+	// moment ago. Only the automatic paths — a late id, the engine naming a match, the repair — may carry a spot.
+	function open(src, force, manual) {
 		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
 		var id = matchId();
@@ -385,8 +415,14 @@ function localAccountId(){
 		   it is needed, none where it costs a round trip.
 		   This is safe because a stale document is now a detected fault rather than a silent lie: the page names the
 		   match it loaded in its title, and a mismatch reopens once with the nonce. */
+		// No id, and a tile was pressed: the page gets the tile's own words and resolves them itself. Consumed here, so
+		// one press can carry exactly one open — see the note on `pressedSpot`.
+		var carry = (!manual && !id) ? sharedSpot() : "";
+		// Consumed: one press carries one open. Cleared on the shared global so a later open cannot reuse it.
+		try { $.DPSPressedSpot = ""; } catch (e) { /* no shared scope */ }
 		var url = DESIGNS[which] + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
-			(you ? "&you=" + encodeURIComponent(you) : "");
+			(you ? "&you=" + encodeURIComponent(you) : "") +
+			(carry ? "&t=" + encodeURIComponent(carry) : "");
 		if (force) {
 			nonce.seq = nonce.seq + 1;
 			url = url + "&n=" + nonce.seq;
@@ -438,6 +474,6 @@ function localAccountId(){
 
 // The layout's onactivate handlers resolve these by name in the layout's own script scope, so they are top level.
 // Two buttons, two boards: the right one is ours, the left one is Sage's tracker.
-function PSOpenPage() { if (PS2D) PS2D.open(); }
-function PSSagePage() { if (PS2D) PS2D.open(1); }
+function PSOpenPage() { if (PS2D) PS2D.open(0, false, true); }   // a press, not a tile
+function PSSagePage() { if (PS2D) PS2D.open(1, false, true); }   // a press, not a tile
 function PSClosePage() { if (PS2D) PS2D.close(); }
