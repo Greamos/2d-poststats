@@ -395,6 +395,14 @@ function localAccountId(){
 				log("the page reported " + said);
 				return;
 			}
+			// ITS TELEMETRY, WHICH IS NOT A FAULT. CEF size and dpr, the storage probe, the frame probe and the veil's
+			// two lines used to arrive under the same `2DPS-ERROR:` prefix, so every healthy open wrote eight lines that
+			// read like errors and a tab in a real browser was titled like one (the owner sent a screenshot of it). The
+			// page says `2DPS:NOTE` now and this logs it as what it is.
+			if (said.indexOf("2DPS:NOTE") === 0) {
+				log("the page noted " + said.slice(9));
+				return;
+			}
 			var shown = /^2DPS:MATCH (\d{6,20})/.exec(said);
 			if (shown) noteShown(shown[1]);
 		});
