@@ -4,6 +4,11 @@
 // that match in the URL, and create or destroy one CEF panel. Everything the map is — art, projection, trails, hero
 // icons, panes, timeline, copy, its own Close button — is the page, so a change there is a deploy, never a pak.
 //
+// TWO BOARDS, ONE PANEL. There are two designs published against this contract (see DESIGNS below): ours, on the
+// bottom-right button, and Sage's tracker, on the bottom-left one. Both are the same kind of thing to this file — an
+// https document that reads ?m= and says which match it drew — so the second one is a second URL, not a second
+// browser. Pressing one while the other is up REPLACES the document; pressing the same one again closes.
+//
 // TWO RULES THIS FILE EXISTS FOR, both learned live:
 //   1. THE PANEL IS CREATED ON OPEN AND DELETED ON CLOSE. A CEF surface is its own texture and kept painting under a
 //      collapsed parent, so the map came up on every open of the post-game screen. A panel that does not exist cannot
@@ -17,7 +22,7 @@ var PS2D = (function () {
 	// THE ?v IS A CACHE BUSTER, NOT A VERSION. CEF keeps the page it last loaded, so without a changing query the
 	// panel keeps showing whatever was published the first time it opened - the page gets better and the game never
 	// sees it. Bump this integer with every publish of replay.html.
-	// No query here: the URL is built once, below, from PAGE + VERSION + the match + who you are. A query
+	// No query here: the URL is built once, below, from DESIGNS[src] + VERSION + the match + who you are. A query
 	// written into the constant and a query appended afterwards produce "?v=1?v=2", which parses by luck.
 
 // WHO YOU ARE, from the engine. The page can open on the local player only if something names him, and the record
@@ -36,8 +41,19 @@ function localAccountId(){
 		return String(n);
 	} catch (e) { return ""; }
 }
-	var PAGE = "https://greamos.github.io/deadlock-postgame-map/replay.html";
-	var VERSION = "168";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	// THE BOARDS, one document each. Both are https pages that satisfy the contract this pak needs to treat a page as
+	// a skin at all (docs/INTEGRATION_SKIN_SWAP.md §4): they read ?m=, name the match they drew in
+	// document.title = "2DPS:MATCH <id>" so a stale document can be detected and repaired, and send "2DPS:CLOSE" from
+	// their own Close button. A page that cannot do those three things cannot be offered here, because the swappable
+	// thing would be a page the pak cannot see or undo.
+	//
+	// The single panel below holds ONE document, so a second board is a different URL in the same panel, never a
+	// second browser: a CEF surface is its own texture and two of them cost two of everything.
+	var DESIGNS = [
+		"https://greamos.github.io/deadlock-postgame-map/replay.html",          // 0 — ours: the map, the timeline, the pane
+		"https://absolutesage.github.io/deadlock-postgame-map/design/tracker/"  // 1 — Sage's: the tracker he published
+	];
+	var VERSION = "175";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 
@@ -56,7 +72,7 @@ function localAccountId(){
 	// document, never in a loop. See noteShown().
 	// `auto` is the same one-shot idea for the page's own failure card: a throttled page is opened on once, and that
 	// is the end of it for this page lifetime. See failureCard().
-	var st = { url: "", id: "", open: false, timer: null, fixed: {}, auto: false };
+	var st = { url: "", id: "", src: 0, open: false, timer: null, fixed: {}, auto: false };
 	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
@@ -131,7 +147,7 @@ function localAccountId(){
 			// and the page asks which match; when the id turns up seconds later the panel is showing some other match
 			// and must switch, or the view quietly lies about what it is drawing. open() navigates because st.id no
 			// longer matches, and it still closes when the id is the same one.
-			if (st.open && st.id !== id) open();
+			if (st.open && st.id !== id) open(st.src);
 			return;
 		}
 		// THE FAILURE CARD IS A PRESS THE USER CANNOT MAKE. Throttled, the page never fills #MatchID, so everything
@@ -179,7 +195,7 @@ function localAccountId(){
 		announce(text);
 		// A panel already open on another match must switch: the label never said which match this was, so nothing
 		// above would have noticed.
-		if (st.open && st.id !== text) open();
+		if (st.open && st.id !== text) open(st.src);
 	}
 	try {
 		$.RegisterForUnhandledEvent("CitadelShowMatchDetails", function (a, b) { onNamed(a !== undefined && a !== null ? a : b); });
@@ -256,7 +272,7 @@ function localAccountId(){
 		st.fixed[pair] = 1;
 		log("the page drew match " + id + " while " + st.id + " was asked for: reopening once");
 		st.id = "";
-		open(true);   // the repair: a URL CEF has never seen
+		open(st.src, true);   // the repair: a URL CEF has never seen, on the board that reported the mismatch
 	}
 
 	function setWaiting(on) {
@@ -310,7 +326,11 @@ function localAccountId(){
 		st.id = "";
 	}
 
-	function open(force) {
+	// `src` picks the board (see DESIGNS): a press on the bottom-right button is ours, a press on the bottom-left one is
+	// Sage's, and every path that reopens on purpose — a late id, the engine naming a different match, the repair below —
+	// passes the board that is already up, so a repair never silently changes which design is being looked at.
+	function open(src, force) {
+		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
 		var id = matchId();
 		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
@@ -343,7 +363,10 @@ function localAccountId(){
 		// same match instead. Both are the same button, so both close it, and a different match still navigates.
 		// `force` is the repair below and never a press: it reopens a document that drew the wrong match, and a repair
 		// that closed the panel because the page still has no id would be the opposite of one.
-		if (!force && st.open && (!id || st.id === id)) { close(); return; }
+		// THE BOARD IS PART OF WHAT "THE SAME PAGE" MEANS. Pressing the same button for the same match closes, as it
+		// always did; pressing the OTHER button over an open board is a different document and navigates, which is what
+		// "show me the other design" means. Comparing only the match would make the second button a close button.
+		if (!force && st.open && st.src === which && (!id || st.id === id)) { close(); return; }
 
 		/* EVERY OTHER OPEN STARTS FROM A NEW PANEL. SetURL on a panel that already holds a document is not guaranteed to
 		   navigate — the same URL is certainly a no-op, and a hidden or half-torn one can be as well — and a silent no-op
@@ -362,7 +385,7 @@ function localAccountId(){
 		   it is needed, none where it costs a round trip.
 		   This is safe because a stale document is now a detected fault rather than a silent lie: the page names the
 		   match it loaded in its title, and a mismatch reopens once with the nonce. */
-		var url = PAGE + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
+		var url = DESIGNS[which] + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
 			(you ? "&you=" + encodeURIComponent(you) : "");
 		if (force) {
 			nonce.seq = nonce.seq + 1;
@@ -370,6 +393,7 @@ function localAccountId(){
 		}
 		st.url = url;
 		st.id = id;
+		st.src = which;
 		st.open = true;
 		setWaiting(true);
 		try {
@@ -384,7 +408,8 @@ function localAccountId(){
 			setWaiting(false);
 			log("page did not answer within " + (WAIT_MS / 1000) + " s: " + url);
 		});
-		log("open " + (id || "with no match id; the page will ask for one"));
+		log("open " + (id || "with no match id; the page will ask for one") +
+			(which ? " on Sage's tracker" : " on our board"));
 	}
 
 	function close() {
@@ -405,12 +430,14 @@ function localAccountId(){
 	// whether that is a new layout instance or the old one re-bound decides how a second click behaves. A new token per
 	// click means "start from scratch"; the same token twice means this script's state survives into a different match,
 	// which is a bug of its own.
-	log("ready, page is " + PAGE + " (instance " + Date.now() + ")");
+	log("ready, " + DESIGNS.length + " boards, ours is " + DESIGNS[0] + " (instance " + Date.now() + ")");
 	watch(PING_TRIES);
 
 	return { open: open, close: close, matchId: matchId };
 })();
 
 // The layout's onactivate handlers resolve these by name in the layout's own script scope, so they are top level.
+// Two buttons, two boards: the right one is ours, the left one is Sage's tracker.
 function PSOpenPage() { if (PS2D) PS2D.open(); }
+function PSSagePage() { if (PS2D) PS2D.open(1); }
 function PSClosePage() { if (PS2D) PS2D.close(); }

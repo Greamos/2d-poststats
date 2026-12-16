@@ -1,21 +1,33 @@
 /* 2D-POSTSTATS — the only look this mod gives the page.
-   Every rule here is on an id the native page does not use (#PSOpen, #PSView, #PSWait, #PSPage, #PSWaitLabel), and the
-   native post-game page is byte-identical to the shipped one, so nothing in this file can change how it looks.
+   Every rule here is on an id the native page does not use (#PSOpen, #PSSage, #PSView, #PSWait, #PSPage, #PSWaitLabel),
+   and the native post-game page is byte-identical to the shipped one, so nothing in this file can change how it looks.
 
    There is deliberately no chrome over the page: the page draws its own header, including Close, and a second bar on
    top of it is exactly what overlapped on the first run. */
 
-#PSOpen {
-	horizontal-align: right;
+/* The two ways in: ours bottom right, Sage's tracker bottom left. One look, so they read as a pair, and one rule each
+   for the corner — the ids are the whole difference between them. */
+#PSOpen,
+#PSSage {
 	vertical-align: bottom;
-	margin: 0px 16px 12px 0px;
 	padding: 7px 14px 6px 14px;
 	background-color: #0D100BF2;
 	border: 1px solid #E8920C80;
 	box-shadow: 0px 2px 10px 0px #000000B0;
 }
 
-#PSOpen:hover {
+#PSOpen {
+	horizontal-align: right;
+	margin: 0px 16px 12px 0px;
+}
+
+#PSSage {
+	horizontal-align: left;
+	margin: 0px 0px 12px 16px;
+}
+
+#PSOpen:hover,
+#PSSage:hover {
 	background-color: #16190FF2;
 	border-color: #E8920CCC;
 }

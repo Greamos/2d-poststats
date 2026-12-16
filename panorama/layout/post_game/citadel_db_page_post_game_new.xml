@@ -15,6 +15,10 @@
 		<!-- ==== 2D-POSTSTATS: the host. It finds #PSOpen, opens the page in #PSPage and keeps the native page
 		     untouched; with this file absent nothing on this page changes. ==== -->
 		<include src="s2r://panorama/scripts/post_game/2d_poststats.vjs_c" />
+		<!-- ==== 2D-POSTSTATS: the capture. Reads the twelve rows out of the scoreboard the game has already
+		     drawn and hands them to the local helper, so the board costs no provider request. Draws nothing and
+		     changes nothing on screen; with the helper absent the request fails and this file is inert. ==== -->
+		<include src="s2r://panorama/scripts/post_game/2d_native.vjs_c" />
 	</scripts>
 	<snippets>
 		<snippet name="CarouselNavItem">
@@ -476,6 +480,13 @@
 		     that is visible in the normal state. -->
 		<Panel id="PSOpen" class="PSOpen" hittest="true" onactivate="PSOpenPage()">
 			<Label class="PSOpenLabel" text="2D POSTSTATS" hittest="false" />
+		</Panel>
+		<!-- THE OTHER BOARD, bottom left, opposite the way in above so the two read as a pair and neither sits on the
+		     native footer buttons. It is a press on the same single panel: with our board up this REPLACES the document
+		     with Sage's tracker for the same match, and with nothing up it opens his alone. Two buttons, one CEF surface,
+		     one document at a time — a second panel would cost a second browser for a design nobody is looking at. -->
+		<Panel id="PSSage" class="PSSage" hittest="true" onactivate="PSSagePage()">
+			<Label class="PSOpenLabel" text="SAGE'S TRACKER" hittest="false" />
 		</Panel>
 		<!-- THE VIEW. Empty on purpose: the CEF panel is CREATED when the button is pressed and DELETED when the view
 		     closes. A CEF surface is its own texture and can keep painting under a collapsed parent — that is how the
