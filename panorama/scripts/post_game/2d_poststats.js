@@ -53,7 +53,18 @@ function localAccountId(){
 		"https://greamos.github.io/deadlock-postgame-map/replay.html",          // 0 — ours: the map, the timeline, the pane
 		"https://absolutesage.github.io/deadlock-postgame-map/design/tracker/"  // 1 — Sage's: the tracker he published
 	];
-	var VERSION = "180";     // part of the URL on purpose: a changed contract is a different URL, never a stale cache
+	/* THE PAGE'S CONTRACT NUMBER. It is not a cache buster any more (that is `nonce` below) — it says which page this
+	   pak was built against, and a contract change still moves it so an old document can never be paired with a new pak.
+
+	   WHY THE NONCE IS ALWAYS SENT NOW. GitHub Pages serves every file with `cache-control: max-age=600` and offers no
+	   way to change it, so a page change published on the hour was invisible in game for up to ten minutes unless the
+	   pak moved VERSION and forced CEF to ask for a document it had never seen — a pak rebuild for a CSS fix, which is
+	   the trade this project made twice before writing it down. Instead every press now opens a URL with one more
+	   character on it, so the document is always fetched fresh (67 KB, one round trip), while the page's own scripts
+	   keep their `?v=` and stay cached: a change to page.js or replay.css is still busted by those numbers in
+	   replay.html, and nothing else needs to move. What used to be prevention-for-a-repair is now prevention always,
+	   and the cost is one document request per press. */
+	var VERSION = "181";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	// WHICH BOARD AN AUTOMATIC OPEN LANDS ON. Three paths reopen without a press: the id arriving late (watch), the
@@ -481,10 +492,12 @@ function localAccountId(){
 			// the game's own scoreboard, on our board only: Sage's page reads `?m` and nothing else, and a query it
 			// does not use is a longer URL for nobody's benefit
 			(which === 0 && id ? boardParam(id) : "");
-		if (force) {
-			nonce.seq = nonce.seq + 1;
-			url = url + "&n=" + nonce.seq;
-		}
+		/* EVERY OPEN IS A DOCUMENT CEF HAS NEVER SEEN. See VERSION above: the sequence number is what makes the panel
+		   fetch the page rather than show the copy it kept for ten minutes. `force` used to be the only path here (the
+		   repair after the page reported the wrong match); it is now the ordinary one, and the repair keeps its own
+		   guarantee — a second increment is a second fresh document. */
+		nonce.seq = nonce.seq + 1;
+		url = url + "&n=" + nonce.seq + (force ? "&r=1" : "");
 		st.url = url;
 		st.id = id;
 		st.src = which;
