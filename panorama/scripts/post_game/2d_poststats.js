@@ -773,7 +773,12 @@ function localAccountId(){
 	// here and not once at load.
 	function ensurePage() {
 		if (ok(ui.page)) return ui.page;
-		ui.page = $.CreatePanel("CitadelHTMLPanel", ui.view, "PSPage");
+		// THE FOUR-ARROW PICTURE IN THE TOP-LEFT CORNER IS THE ENGINE'S, NOT OURS. A `CitadelHTMLPanel` is pannable by
+		// design, and the engine draws its "mouse pan" cursor art over the page for it — the arrows the owner saw the
+		// first time this panel was created inside the merged build's host. `mousepanningcursorsize: "0"` asks the panel
+		// for a zero-size one, which is exactly what Orange Track does for the same reason (rank_tracker.js: NO_PAN).
+		// Nothing else about the panel changes: same URL, same title channel, same lifetime.
+		ui.page = $.CreatePanel("CitadelHTMLPanel", ui.view, "PSPage", { mousepanningcursorsize: "0" });
 		if (!ok(ui.page)) { ui.page = null; return null; }
 		$.RegisterEventHandler("HTMLTitle", ui.page, function (panel, title) {
 			if (panel !== ui.page) return;
