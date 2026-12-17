@@ -1,0 +1,42 @@
+# Notices
+
+2D-POSTSTATS — the host: one button and one CEF panel added to Deadlock's post-game page,
+which opens a hosted web page. The page itself lives in `Greamos/deadlock-postgame-map`.
+
+Original work in this repository — the scripts (`2d_poststats.js`, `2d_native.js`,
+`2d_matchid.js`, `2d_history.js`), the stylesheet, the build script, the tools, the tests and
+this document — is Copyright (c) 2026 Greamos and licensed under the [PolyForm Strict License
+1.0.0](LICENSE). You may read, run and learn from it. Distributing it, publishing a copy or a
+modified version of it, or building a new work from it — commercially or not — needs written
+permission from the copyright holder.
+
+That license covers our own work only. Everything below belongs to somebody else.
+
+## Valve game resources
+
+This pak overrides three of Valve's own Panorama pages:
+
+- `panorama/layout/post_game/citadel_db_page_post_game_new.xml`
+- `panorama/layout/citadel_hud_and_db_overlay.xml`
+- `panorama/layout/citadel_db_page_profile_match_history.xml`
+
+Each was reconstructed from the game's compiled resources, and the post-game page says so in
+its own first line. **The original markup in them is Valve's**; only the marked additions and
+changes are ours. The same holds for what the built pak contains.
+
+The stylesheets they include through `s2r://` paths, and the font named `ValvePulp`, are
+Valve's too — referenced in place, not redistributed here.
+
+Deadlock, Source 2, Valve, Panorama, and related names, paths, formats and art belong to
+Valve Corporation. This is an unofficial fan modification, not affiliated with, endorsed by,
+sponsored by or approved by Valve. **Nothing in this repository's license grants any right to
+Valve's assets, game files or trademarks.**
+
+## Third-party code and data
+
+- No third-party source code is vendored in this repository.
+- The page this pak opens reads [deadlock-api.com](https://deadlock-api.com), a community
+  project that ingests matches from Valve. Its software is MIT-licensed and it is not
+  affiliated with Valve either.
+- A match names the twelve players in it. That data belongs to those players and to Valve,
+  and is not published by this repository.
