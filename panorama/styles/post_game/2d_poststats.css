@@ -5,6 +5,17 @@
    There is deliberately no chrome over the page: the page draws its own header, including Close, and a second bar on
    top of it is exactly what overlapped on the first run. */
 
+/* THE MOUNT, and the only rule here that exists for the merged build rather than the standalone one. When QOLLOCK owns
+   the post-game page, our panels arrive inside one full-page panel (`2d_host.xml`) instead of being children of the
+   page itself, and their corners are measured from that panel — so it has to be the size of the page or both buttons
+   land in the top-left. Absolute, so it takes no room in the native page's own layout. It is `hittest="false"` in the
+   layout: a full-page panel that accepts input would be a sheet of glass between the reader and the page's buttons. */
+.PSHost {
+	position: absolute;
+	width: 100%;
+	height: 100%;
+}
+
 /* The two ways in: ours bottom right, Sage's tracker bottom left. One look, so they read as a pair, and one rule each
    for the corner — the ids are the whole difference between them. */
 #PSOpen,

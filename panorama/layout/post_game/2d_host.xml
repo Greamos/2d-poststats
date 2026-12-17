@@ -1,0 +1,73 @@
+<!-- =============================================================================
+     2D-POSTSTATS — the panel host, for the build where QOLLOCK owns the page
+     =============================================================================
+     QOLLOCK's post-game page carries a door (`post_game/2d_door.js`) that asks Panorama to load
+     THIS layout at run time, by its compiled name:
+
+         s2r://panorama/layout/post_game/2d_host.vxml_c
+
+     So everything this mod puts on that page is in this file and in this pak: the sheet, the two
+     scripts, and the five panels. QOLLOCK's page holds none of it, which is what lets each mod be
+     rebuilt on its own. With this pak absent the door finds nothing and the page is untouched.
+
+     THE PANELS BELOW ARE THE STANDALONE PAGE'S OWN, VERBATIM. Our `citadel_db_page_post_game_new.xml`
+     declares the same five between its `2D-POSTSTATS` markers, because that page is what a reader who
+     installs only this mod sees. Two copies of a panel that must agree is exactly the kind of drift
+     this project has paid for before, so `build.py` refuses to pack when the two blocks differ — see
+     `host_matches_page()` there. Edit them in one place and the build tells you what the other says.
+     ============================================================================= -->
+<root>
+	<styles>
+		<!-- Our sheet, from this pak. Its rules are all on ids the native page does not use, so loading it
+		     anywhere never changes how the game's own page looks. -->
+		<include src="s2r://panorama/styles/post_game/2d_poststats.vcss" />
+	</styles>
+	<scripts>
+		<!-- THE HOST. Finds #PSOpen, opens the page in #PSPage, deletes it on close. -->
+		<include src="s2r://panorama/scripts/post_game/2d_poststats.vjs_c" />
+		<!-- THE CAPTURE. Reads the twelve rows out of the scoreboard the game has already drawn and hands
+		     them to the local helper, so the board costs no provider request. Draws nothing. -->
+		<include src="s2r://panorama/scripts/post_game/2d_native.vjs_c" />
+	</scripts>
+
+	<!-- THE MOUNT. A full-page sibling of the native page's own children, `hittest="false"` on itself so
+	     the page underneath still takes every click it took before, while the panels inside it keep theirs.
+	     Without this wrapper the corners would be measured from a zero-sized box and the buttons would
+	     land in the top-left of the screen. -->
+	<Panel class="PSHost" hittest="false">
+
+		<!-- ==== 2D-POSTSTATS ==== -->
+		<!-- THE WAY IN. A page-level child of the post-game page, bottom right, beside the native footer bars and
+		     over nothing: it exists whether the match body has loaded or not, and it is the only panel this mod adds
+		     that is visible in the normal state. -->
+		<Panel id="PSOpen" class="PSOpen" hittest="true" onactivate="PSOpenPage()">
+			<Label class="PSOpenLabel" text="2D POSTSTATS" hittest="false" />
+		</Panel>
+		<!-- THE OTHER BOARD, bottom left, opposite the way in above so the two read as a pair and neither sits on the
+		     native footer buttons. It is a press on the same single panel: with our board up this REPLACES the document
+		     with Sage's tracker for the same match, and with nothing up it opens his alone. Two buttons, one CEF surface,
+		     one document at a time — a second panel would cost a second browser for a design nobody is looking at. -->
+		<Panel id="PSSage" class="PSSage" hittest="true" onactivate="PSSagePage()">
+			<Label class="PSOpenLabel" text="SAGE'S TRACKER" hittest="false" />
+		</Panel>
+		<!-- THE VIEW. Empty on purpose: the CEF panel is CREATED when the button is pressed and DELETED when the view
+		     closes. A CEF surface is its own texture and can keep painting under a collapsed parent — that is how the
+		     page came up on every open of the post-game screen even after Close. A panel that does not exist cannot
+		     paint, so nothing of ours is on screen until the button is pressed, and the native page is what you see
+		     the moment it is closed. -->
+		<Panel id="PSView" class="PSView" hittest="true" />
+		<!-- The wait card is a SIBLING and comes after the view, so it paints over the page whatever the page does.
+		     It exists for the one case where the page never arrives; clicking it goes back. -->
+		<Panel id="PSWait" class="PSWait" hittest="true" onactivate="PSClosePage()">
+			<Label id="PSWaitLabel" class="PSWaitLabel" text="REACHING THE REPLAY PROVIDER &#183; CLICK HERE TO GO BACK" hittest="false" />
+		</Panel>
+		<!-- THE PREFETCH PING. Never drawn: a 2x2 image one percent opaque whose only job is to make Panorama's own
+		     loader issue one HTTP GET to a local companion on loopback. Image.SetImage reaches 127.0.0.1 with no
+		     CEF, no CORS and no preflight, so the download of this match can start the moment the page knows which
+		     match it is showing — seconds before anyone presses the button. Nothing is listening on most machines:
+		     the request fails and nothing else happens. -->
+		<Image id="PSPing" class="PSPing" />
+		<!-- ==== /2D-POSTSTATS ==== -->
+
+	</Panel>
+</root>

@@ -64,7 +64,7 @@ function localAccountId(){
 	   keep their `?v=` and stay cached: a change to page.js or replay.css is still busted by those numbers in
 	   replay.html, and nothing else needs to move. What used to be prevention-for-a-repair is now prevention always,
 	   and the cost is one document request per press. */
-	var VERSION = "183";
+	var VERSION = "184";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	/* THE PAGE'S ONE CHANNEL BACK IS ITS TITLE, so a request has to be a title as well. Two of them, and between them they
@@ -125,8 +125,25 @@ function localAccountId(){
 		return ok(hit) ? hit : null;
 	}
 
+	// THE PAGE, NOT WHEREVER THIS SCRIPT WAS INCLUDED. Standalone, the context panel *is* the post-game page.
+	// Merged, QOLLOCK owns that page and mounts our panels through `2d_host.xml`, so the context panel here is the
+	// host and everything this file looks for by id — #MatchID for a past match's id, #RetryButton for the page's
+	// own failure card — is one level above it. Walking to the page type costs nothing, is correct in both builds,
+	// and is the same lookup `2d_native.js` already does for the same reason.
+	function page() {
+		var panel = $.GetContextPanel();
+		var depth = 0;
+		while (ok(panel) && panel.paneltype !== "CitadelPostGameNew" && depth < 8) {
+			var parent = panel.GetParent ? panel.GetParent() : null;
+			if (!ok(parent) || parent === panel) break;
+			panel = parent;
+			depth++;
+		}
+		return ok(panel) ? panel : $.GetContextPanel();
+	}
+
 	function bind() {
-		root = $.GetContextPanel();
+		root = page();
 		ui.open = find("PSOpen");
 		ui.view = find("PSView");
 		ui.wait = find("PSWait");
@@ -135,6 +152,19 @@ function localAccountId(){
 		if (!ok(ui.open) || !ok(ui.view) || !ok(ui.wait)) {
 			log("missing panels (open=" + ok(ui.open) + " view=" + ok(ui.view) + " wait=" + ok(ui.wait) + ")");
 			return false;
+		}
+		// BELT AND BRACES FOR THE MOUNTED BUILD. The layout says `onactivate="PSOpenPage()"`, and standalone that name
+		// resolves in the page's own script scope. When QOLLOCK's page mounts these panels at run time the scope is the
+		// host's instead, and an unresolved handler is a button that silently does nothing — the worst kind of bug,
+		// because the panel is there and the log is clean. `SetPanelEvent` REPLACES the attribute handler rather than
+		// adding a second one, so a press is still exactly one open either way.
+		try {
+			var sage = find("PSSage");
+			ui.open.SetPanelEvent("onactivate", function () { PSOpenPage(); });
+			if (ok(sage)) sage.SetPanelEvent("onactivate", function () { PSSagePage(); });
+			ui.wait.SetPanelEvent("onactivate", function () { PSClosePage(); });
+		} catch (e) {
+			log("could not bind the buttons from script: " + (e && e.message ? e.message : e));
 		}
 		return true;
 	}

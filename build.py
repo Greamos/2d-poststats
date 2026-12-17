@@ -83,8 +83,42 @@ def stage(stage_dir):
     print("staged: %d files" % len(sources()), flush=True)
 
 
+def host_matches_page():
+    """Refuse to pack when the two copies of our panels have drifted apart.
+
+    The five panels are declared twice on purpose, because the two builds that need them are different builds:
+    `layout/post_game/citadel_db_page_post_game_new.xml` is the page this mod owns when it is installed alone, and
+    `layout/post_game/2d_host.xml` is what QOLLOCK's page mounts at run time when the two mods are installed together.
+    A panel added to one and not the other is invisible until someone opens a game and finds a button missing — the
+    exact failure this project has already paid for once with a script include that named a file the pak never carried.
+
+    So the comparison is mechanical and it happens here, before anything is compiled: both blocks, between the same
+    two markers, compared line by line with indentation and blank lines ignored (the host nests them one level deeper).
+    """
+    page = os.path.join(MOD, "panorama/layout/post_game/citadel_db_page_post_game_new.xml")
+    host = os.path.join(MOD, "panorama/layout/post_game/2d_host.xml")
+    open_mark, close_mark = "<!-- ==== 2D-POSTSTATS ==== -->", "<!-- ==== /2D-POSTSTATS ==== -->"
+
+    def panels(path):
+        text = open(path, encoding="utf-8").read()
+        start = text.find(open_mark)
+        end = text.find(close_mark, start + 1)
+        if start < 0 or end < 0:
+            raise SystemExit("no %s ... %s block in %s" % (open_mark, close_mark, os.path.relpath(path, MOD)))
+        return [line.strip() for line in text[start:end].splitlines() if line.strip()]
+
+    mine, mounted = panels(page), panels(host)
+    if mine != mounted:
+        only_page = [line for line in mine if line not in mounted]
+        only_host = [line for line in mounted if line not in mine]
+        detail = "\n".join(["  only in the page:" ] + only_page + ["  only in the host:"] + only_host)
+        raise SystemExit("the panel blocks have drifted — fix both before packing:\n" + detail)
+    print("panels: the page and the mount host declare the same %d lines" % len(mine), flush=True)
+
+
 def main():
     csdk = cdk()
+    host_matches_page()
     stage_dir = os.path.join(csdk, "content/citadel_addons", NAME)
     out_dir = os.path.join(csdk, "game/citadel_addons", NAME)
     compiler = os.path.join(csdk, "game/bin_cs2/win64/resourcecompiler.exe")
