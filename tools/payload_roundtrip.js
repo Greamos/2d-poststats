@@ -96,7 +96,7 @@ function loadHost(file, board) {
     extractVar(source, "WANT_BOARD"), extractVar(source, "WANT_BAND"), extractVar(source, "AUTO_SRC"),
     extractVar(source, "st"),
     "bucketNames", "nameField", "boardPayload", "num", "bandField", "sourcesField", "sourcesHeadField",
-    "boardId", "graphsSettled", "deliveryFor", "deliveryReady", "deliverNow", "watchDelivery",
+    "boardId", "graphsSettled", "deliveryFor", "deliveryReady", "deliverNow", "sendFragment", "watchDelivery",
     "askBoard", "askBand", "ask"
   ].map((one) => (one.startsWith("var ") ? one : extract(source, one))).join("\n\n");
 
@@ -106,6 +106,7 @@ function loadHost(file, board) {
     boards: board,
     logs: [],
     opens: [],
+    urls: [],
     queue: [],
     clock: 1766332800000
   };
@@ -114,7 +115,7 @@ function loadHost(file, board) {
     (line) => stub.logs.push(line),
     (...args) => stub.opens.push(args),
     () => true,
-    { page: {} },
+    { page: { SetURL: (url) => stub.urls.push(String(url)) } },
     { now: () => (stub.clock += 1000) }   // every look advances a second, so the graph wait can expire
   );
   api.stub = stub;
@@ -542,6 +543,10 @@ function main() {
   //    measurement that matters: how many reloads, and which id.
   console.log("the delivery, driven through the shipped ask/ready/deliver code:");
   const match = "155574694";
+  /* THE DOCUMENT THE PANEL HOLDS, in the shape `open()` builds it. A delivery appends `#g=<payload>` to exactly this,
+     and the page reads `g=` out of `HASH`, hash included — which is why the fragment can be both a same-document
+     navigation and a board a reloaded document still finds on its first frame. */
+  const OPEN_URL = "https://greamos.github.io/deadlock-postgame-map/replay.html?v=183&k=1&m=";
   const boardWith = (extra) => board(Object.assign({ id: match, at: 1766332800000 }, extra || {}));
   const shared = () => {
     const slots = { current: null };
@@ -554,20 +559,43 @@ function main() {
     const boards = shared();
     const host = loadHost(SOURCE, boards);
     host.st.open = true; host.st.id = match; host.st.src = 0;   // the panel is up on this match, opened with no board
+    const held = OPEN_URL + match + "&n=3";                      // the document it is holding, as `open` built it
+    host.st.open = true; host.st.id = match; host.st.src = 0;
+    host.st.url = held;
     host.askBoard(" " + match);
     assert.strictEqual(host.stub.opens.length, 0, "nothing to deliver while the board does not exist");
+    assert.strictEqual(host.stub.urls.length, 0);
     boards.current = boardWith({ band: [], sources: [], graphsAt: 0 });   // 00:59:27: the board lands
     host.tick(match, "board", host.stub.clock, 3);
-    assert.strictEqual(host.stub.opens.length, 0, "the board is in hand but the graphs are still reading: wait for both");
+    assert.strictEqual(host.stub.urls.length, 0, "the board is in hand but the graphs are still reading: wait for both");
     boards.current.band = band(40); boards.current.sources = sources(12);
     boards.current.bandAt = boards.current.graphsAt = 1766332802000;      // 00:59:29: the pass is over
     host.tick(match, "board", host.stub.clock, 3);
-    assert.strictEqual(host.stub.opens.length, 1, "one reload, and only one");
-    assert.deepStrictEqual(host.stub.opens[0], [0, true, false, match], "through the reopen path, with the asked id as the match");
+    /* THE DELIVERY IS A FRAGMENT, so the panel is never reopened and the document the reader is looking at survives —
+       which is the only way the page's crossfade has two sides to work with. */
+    assert.strictEqual(host.stub.urls.length, 1, "one fragment, and only one");
+    assert.strictEqual(host.stub.opens.length, 0, "and no reopen: the document on screen is the one that gets it");
+    assert.strictEqual(host.stub.urls[0].indexOf(held + "#g="), 0, "the fragment lands on the URL it holds");
+    const carried = decodeURIComponent(host.stub.urls[0].slice((held + "#g=").length));
+    assert.ok(carried.indexOf(band(40).join(".")) > 0 || carried.indexOf("~") > 0, "and it carries the payload");
+    assert.strictEqual(host.st.boardInUrl, match, "the URL it holds now has the board");
     host.tick(match, "board", host.stub.clock, 3);
-    assert.strictEqual(host.stub.opens.length, 1, "and no second reload from the same watch");
-    console.log("  ok  Career path: board lands late, graphs finish, ONE reload carrying both (" +
-      host.stub.logs.filter((one) => one.startsWith("delivering")).join(" | ") + ")");
+    assert.strictEqual(host.stub.urls.length, 1, "and no second fragment from the same watch");
+    console.log("  ok  Career path: board lands late, graphs finish, ONE fragment carrying both, no reopen (" +
+      host.stub.logs.filter((one) => one.startsWith("delivering") || one.startsWith("sent ")).join(" | ") + ")");
+  }
+
+  // A2. A PANEL WITH NO URL TO APPEND TO still has the old answer: reopen once, with the board in the query.
+  {
+    const boards = shared();
+    const host = loadHost(SOURCE, boards);
+    host.st.open = true; host.st.id = match; host.st.src = 0; host.st.url = "";
+    boards.current = boardWith({ band: band(40), sources: [], graphsAt: 1, bandAt: 1 });
+    host.askBoard(" " + match);
+    assert.strictEqual(host.stub.urls.length, 0, "no URL, no fragment");
+    assert.strictEqual(host.stub.opens.length, 1, "the reopen is the fallback and it still works");
+    assert.deepStrictEqual(host.stub.opens[0], [0, true, false, match], "the same path it always was");
+    console.log("  ok  no URL to append to: the reopen is still the fallback");
   }
 
   // B. ONE DELIVERY PER MATCH, whatever asks second.

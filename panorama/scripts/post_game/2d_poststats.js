@@ -64,7 +64,7 @@ function localAccountId(){
 	   keep their `?v=` and stay cached: a change to page.js or replay.css is still busted by those numbers in
 	   replay.html, and nothing else needs to move. What used to be prevention-for-a-repair is now prevention always,
 	   and the cost is one document request per press. */
-	var VERSION = "182";
+	var VERSION = "183";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	/* THE PAGE'S ONE CHANNEL BACK IS ITS TITLE, so a request has to be a title as well. Two of them, and between them they
@@ -610,9 +610,47 @@ function localAccountId(){
 		st.delivered[match] = 1;
 		log("delivering match " + match + " on the page's " + kind + " request: " +
 			(now.freshBoard ? "the board (" + now.count + " chars)" : "no new board") + ", " +
-			(now.freshBand ? (now.band ? now.band.split(".").length + " band columns" : "no band") : "no new band") +
-			"; reopening once");
+			(now.freshBand ? (now.band ? now.band.split(".").length + " band columns" : "no band") : "no new band"));
+		if (sendFragment(match)) return true;
+		log("the fragment did not take; reopening the page with the " + kind + " in its URL instead");
 		open(AUTO_SRC, true, false, match);
+		return true;
+	}
+
+	// THE DELIVERY IS A FRAGMENT, NOT A RELOAD — and that is the whole difference between a crossfade and a blink.
+	//
+	// Until 2026-12-17 this answered `2DPS:WANT:BOARD` with `open(AUTO_SRC, true, false, match)`, a fresh panel and a
+	// fresh `&n=`, i.e. a new document. Everything the page had was destroyed with the old one: the scoreboard it was
+	// drawing, the panes, and the ghost layer the reveal keeps the outgoing values in. So the reader saw the page cut
+	// to an empty shell and fill in a second or two later — the owner's screenshot — and the crossfade that was built
+	// for exactly this case could never be seen, because a crossfade needs both sides in ONE document.
+	//
+	// A fragment is the channel that does not reload. `SetURL(<the URL it already holds> + "#g=<payload>")` is a
+	// same-document navigation: nothing is fetched, no script restarts, `HTMLURLChanged` is not a reload, and the
+	// page's own `hashchange` listener takes the board into the document that is already on screen. Three other mods
+	// in this game push JSON through the same channel (`QOLLOCK`'s storage bridge, HPv2's store, Orange Track's
+	// tracker; `docs/MOD_RULES.md` §Q5), which is where the confidence that CEF treats it as a same-document
+	// navigation comes from.
+	//
+	// The reopen stays as the fallback, for the one case a fragment cannot serve: no `st.url` to append to, or a
+	// `SetURL` that throws. And if some client does reload on the fragment after all, the page reads `g=` out of
+	// `HASH`, hash included, so the board is on the FIRST frame of the new document instead of leaving a second empty
+	// one. Nothing about this can make the reader wait longer than the reload it replaces.
+	function sendFragment(match) {
+		if (!ok(ui.page) || !st.url) return false;
+		var now = deliveryFor(match);
+		if (!now) return false;
+		var frag = "#g=" + encodeURIComponent(now.payload);
+		try {
+			ui.page.SetURL(st.url + frag);
+		} catch (e) {
+			log("the fragment was refused: " + (e && e.message ? e.message : e));
+			return false;
+		}
+		st.url = st.url + frag;
+		if (now.board) st.boardInUrl = String(match);
+		if (now.band) st.bandInUrl = String(match);
+		log("sent match " + match + " to the open page over the fragment: " + now.count + " chars, no reload");
 		return true;
 	}
 
