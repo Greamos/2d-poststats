@@ -64,7 +64,7 @@ function localAccountId(){
 	   keep their `?v=` and stay cached: a change to page.js or replay.css is still busted by those numbers in
 	   replay.html, and nothing else needs to move. What used to be prevention-for-a-repair is now prevention always,
 	   and the cost is one document request per press. */
-	var VERSION = "187";
+	var VERSION = "188";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	/* THE PAGE'S ONE CHANNEL BACK IS ITS TITLE, so a request has to be a title as well. Two of them, and between them they
@@ -81,6 +81,13 @@ function localAccountId(){
 	   see the delivery block below. */
 	var WANT_BOARD = "2DPS:WANT:BOARD";
 	var WANT_BAND = "2DPS:WANT:BAND";
+	/* THE THIRD REQUEST, and it is the one that carries a whole menu. `2DPS:WANT:GRAPHS <id>` is answered with ONE
+	   `#gs=<key>:<payload>` fragment per graph type, as each type is read — see "THE GRAPHS" below for the string. The
+	   page asks once, after it has the board, and applies each series to the document it already has. */
+	var WANT_GRAPHS = "2DPS:WANT:GRAPHS";
+	var GRAPH_POLL = 0.25;   // seconds between looks at the shared graphs while a stream is running
+	var GRAPH_TRIES = 240;   // 60 s: the whole menu is ~20–35 s of hovers, and a pass that ends early ends the stream
+
 	var DELIVERY_POLL = 0.25;  // seconds between looks at the shared board while a request is armed
 	var DELIVERY_TRIES = 80;   // 20 s: longer than a graphs pass takes, shorter than anyone waits for a board
 	var GRAPH_WAIT_MS = 6000;  // how long a board delivery waits for the graphs pass, so one reload carries both
@@ -113,8 +120,12 @@ function localAccountId(){
 	// kinds of request must not become two reloads, and a page that asks again after it was answered must be told so.
 	// `watch` is the match a delivery watch is already running for, and `watchKind` what asked for it (for the log line),
 	// so a page that says the same thing twice does not stack two watches.
+	// `gsent` is one entry per (match, series key) already handed over, `gmatch`/`gwatch` the stream that is running and
+	// `gcount`/`gchars` what it has sent — the graphs are one fragment per type, so unlike the board they are not a
+	// one-delivery-per-match thing.
 	var st = { url: "", id: "", src: 0, open: false, timer: null, fixed: {}, auto: false,
-		boardInUrl: "", bandInUrl: "", delivered: {}, watch: "", watchKind: "" };
+		boardInUrl: "", bandInUrl: "", delivered: {}, watch: "", watchKind: "",
+		gsent: {}, gmatch: "", gwatch: false, gcount: 0, gchars: 0 };
 	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
@@ -386,6 +397,306 @@ function localAccountId(){
 			out.push(parts.join("."));
 		}
 		return out.join("!");
+	}
+
+	// ============================== THE GRAPHS: `#gs=<key>:<payload>` ==============================
+	//
+	// WHY THEY STREAM. The page draws seventeen graphs the post-game screen already has numbers for, and all seventeen do
+	// not fit beside the board in `&g=`: seventeen types × forty columns × up to twelve rows is ~8 000 numbers. So they are
+	// read and handed over ONE TYPE AT A TIME. The page asks once — `2DPS:WANT:GRAPHS <match id>` in its title — and every
+	// type that lands is appended to the URL the panel is already holding, as its own fragment:
+	//
+	//     #gs=<key>:<payload>
+	//
+	// `<key>` is the series key from `GRAPH_TYPES` in `2d_native.js`, and there are seventeen of them in this order:
+	// soulsCollected, soulsBySource, soulsPerMinute, kills, deaths, healing, laneStats, permanentBuffs, damageBreakdown,
+	// damageDealtByType, healingByType, regenByType, damageToPlayers, damageFromPlayers, damageMitigatedBySource,
+	// crowdControlDealt, crowdControlReceived. The first two are the two the page draws today and the two that arrive
+	// first; `$.PS2DBoard.graphs.order` is the same list, so the page can say "6 of 17" before a single series has landed.
+	//
+	// THE CHANNEL IS THE ONE `#g=` ALREADY USES. `SetURL(<a URL that differs only after its #>)` is a same-document
+	// navigation: nothing is fetched, no script restarts, `hashchange` fires, and the page applies the series to the
+	// document already on screen. That is the whole difference between a crossfade and a blink, and it is why a series is
+	// never delivered by reopening the panel.
+	//
+	// ONE GRAPH FRAGMENT AT A TIME, ON PURPOSE. The URL keeps the board's `#g=<payload>` and the CURRENT graph fragment:
+	//
+	//     <the URL the press built>#g=<board payload>#gs=<key>:<payload>
+	//
+	// Each new series REPLACES the `#gs=` part rather than stacking behind it. Stacking would grow the URL by 2–3 KB per
+	// type over a channel nobody has measured (~4 KB is the measured ceiling of the *title*, not of `SetURL`), and would
+	// leave the page re-parsing seventeen payloads on every fragment. Replacing keeps the whole menu inside ~5 KB, and the
+	// page loses nothing: it applied the earlier series when they arrived, and nothing is reloaded.
+	//
+	// THE PAYLOAD — EVERY CHARACTER OF IT (v2: the series gained a unit, a scale, and its rows' names):
+	//
+	//     fields joined by "~", items inside a field by ".", entries by "!"
+	//     free text (a label, a row name) is escaped like every name here: `encodeURIComponent`, then "~" "!" "." spelled
+	//     %7E %21 %2E. No comma is emitted anywhere and no character needs escaping twice, so THE PAGE DECODES ONCE:
+	//     `decodeURIComponent(<payload>)`, then split by "~", then by "!" and ".", and nothing else needs decoding. The URL
+	//     is exactly as long as the number in the last field says.
+	//
+	//   1  version      "2"
+	//   2  key          the series key, repeated from the fragment so a payload quoted in a log reads on its own
+	//   3  engineId     the dropdown id the graph was selected by (`type_<n>` → n), or -1 when only the label named it
+	//   4  label        the label as the screen shows it, escaped: "Souls%20by%20Source"
+	//   5  kind         "pair"    two rows, the two teams (what the souls graph gives the band)
+	//                   "named"   labelled categories ("Troopers", "Movement Slow", "Bullet Resist")
+	//                   "players" one row per player, identified by the colour the row itself carries
+	//   6  unit         the series' unit token: souls | soulsPerMin | health | damage | count | s | percent | ""
+	//   7  scale        decimal places the tooltip printed — EVERY VALUE IS DIVIDED BY 10^scale BY THE PAGE.
+	//                   "2.33s" travels as 233 with unit "s" and scale 2; "13,050" as 13050 with scale 0. Integer exchange
+	//                   is what keeps ".", "!" and "~" free as separators, and the scale is what keeps "1.30s" printed as
+	//                   "1.30s" rather than "1.3".
+	//   8  names        the message's row-NAME dictionary, "!"-joined, first-seen order ("" when no row was named). A
+	//                   name is free text and is escaped as above; the dictionary exists because the same ten names repeat
+	//                   in all forty columns and in every entry's list would cost a third of the payload.
+	//   9  colours      the message's COLOUR dictionary, "!"-joined: six hex digits where the row's inline colour parsed
+	//                   ("rgb(194, 46, 46)" → "C22E2E"), else the colour text escaped like a name. Same reason: forty
+	//                   columns × twelve rows would otherwise repeat one swatch 480 times.
+	//  10  keys         one entry per row-key, "!"-joined, each "<ri>.<slot>.<hero>.<ci>": ri is 1-based into `names`
+	//                   (0 = the row had no name), slot is the player's 0..11 slot or the team 0/1 of a pair (-1 when
+	//                   nothing on this client names the row — "12 of 12 rows bare"), hero is `#HeroImage.heroid` or 0,
+	//                   and ci is 1-based into `colours` (0 = the row carried no colour).
+	//  11  times        one entry per column, "."-joined, in column order: the tooltip's own clock for that column, in
+	//                   SECONDS (the "52:44" the page shows comes from here).
+	//  12  series       one dotted list per row-key, "!"-joined in `keys` order, one value per COLUMN in column order.
+	//                   An EMPTY element means that row had no value in that column — a player on zero is left out of the
+	//                   tooltip entirely, and "no value" is not the same number as zero, so nothing invents one.
+	//  13  total        the tooltip's own total, "."-joined integers: one number for a named series (27 015 → 27015), two
+	//                   for a pair (team 0 then team 1), "" when the panel printed none.
+	//  14  len          the whole payload's length in characters, digits, LAST: the page's check is `payload.length === len`,
+	//                   so a payload truncated anywhere is one character short of what it claims and can be refused.
+	//
+	// A WORKED EXAMPLE, built from the owner's own client's Souls by Source tooltip at 32:39 — ten named rows and a total —
+	// and PRINTED BY THE SHIPPED ENCODER (`graphPayload`, one column, so it is short enough to read; the live series has
+	// forty columns and the same ten names, and is 40 × ~6 characters longer in the `series` field):
+	//
+	//   #gs=soulsBySource:2~soulsBySource~4~Souls%20by%20Source~named~souls~0~Troopers!Team%20Catch-Up!Objectives!Trophy%20Collector!Kill%20Assists!Breakable%20Pickups!Enemy%20Kills!Urn!Haunts!Denies~~1.-1.0.0!2.-1.0.0!3.-1.0.0!4.-1.0.0!5.-1.0.0!6.-1.0.0!7.-1.0.0!8.-1.0.0!9.-1.0.0!10.-1.0.0~1959~13050!3906!2689!2315!2063!1222!927!375!357!111~27015~327
+	//
+	// Read back, field by field: version 2; key soulsBySource; engine id 4 (`type_4`); label "Souls by Source"; kind
+	// "named"; unit "souls"; scale 0; the ten names; NO colours (field 9 is empty, because a named category row carries no
+	// swatch); ten row-keys, each "<name index>.-1.0.0" — no name index 0, slot -1 (nothing on this client names a
+	// category row's slot), hero 0, colour index 0; ONE column time, 1959 s; ten value lists of one value each — Troopers
+	// 13050, Team Catch-Up 3906, … Denies 111; total 27015; and 327, which is the length of the whole payload including
+	// those three digits, so the page's check is `payload.length === 327`.
+	//
+	// AND A PLAYER ROW, which is the other shape: `keys` entries of the form "0.3.0.2" say "no row name, player slot 3, no
+	// hero, the second colour in `colours`" — a series of `players`, on a client whose scoreboard names its players by
+	// colour. The same row on a client whose scoreboard is bare (this one, tonight) is "0.-1.0.2": the colour is still
+	// there to draw with, and the slot is honestly unknown rather than invented.
+	//
+	// WHAT THE PAGE SHOULD EXPECT, IN ORDER: soulsCollected and soulsBySource first (the two it draws today), then the rest
+	// as they are read. A type the reader refused is never sent; the page learns which from `$.PS2DBoard.graphs.failed`,
+	// and nothing is ever guessed — a series with a hole is a series the reader voids, so every entry that arrives is whole.
+
+	// TWO HEX DIGITS OF A CHANNEL — the one place the decimal in "rgb(194, 46, 46)" becomes the hex the page draws.
+	function pad2(n) {
+		var value = Math.max(0, Math.min(255, Math.round(Number(n) || 0)));
+		var text = value.toString(16).toUpperCase();
+		return text.length < 2 ? "0" + text : text;
+	}
+
+	// A row's inline colour as six hex digits — "rgb(194, 46, 46)" → "C22E2E" — or, when it is not an rgb()/hex colour,
+	// the text escaped like a name. Hex is what makes the colour dictionary cheap: "RGB(194, 46, 46)" is 17 characters and
+	// percent-encodes to 30; the six digits below are 6, are unreserved, and turn back into the same colour in CSS.
+	function colourField(colour) {
+		var text = String(colour === undefined || colour === null ? "" : colour);
+		if (!text) return "";
+		var hit = /^RGBA?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(text);
+		if (hit) return pad2(hit[1]) + pad2(hit[2]) + pad2(hit[3]);
+		var six = /^#?([0-9A-Fa-f]{6})$/.exec(text);
+		if (six) return six[1].toUpperCase();
+		return nameField(text);
+	}
+
+	// ONE SERIES -> THE PAYLOAD ABOVE, or "" when there is nothing to send (no columns: a type the reader read nothing of).
+	// The rows are transposed into one dotted list per row-key, which is the same shape `sources` already had: the values of
+	// one row across the columns are a running total, so the page reads a series by walking one list.
+	function graphPayload(series) {
+		if (!series || !series.columns || !series.columns.length) return "";
+		var names = [], colours = [], nameAt = {}, colourAt = {};
+		var order = [], grid = {}, i, r;
+		for (i = 0; i < series.columns.length; i++) {
+			var rows = (series.columns[i] || {}).rows || [];
+			for (r = 0; r < rows.length; r++) {
+				var row = rows[r] || {}, name = String(row.name || ""), hex = row.color ? colourField(row.color) : "";
+				if (name && !nameAt[name]) { names.push(name); nameAt[name] = names.length; }
+				if (hex && !colourAt[hex]) { colours.push(hex); colourAt[hex] = colours.length; }
+				var slot = row.slot === undefined || row.slot === null ? -1 : num(row.slot);
+				var tag = (name ? nameAt[name] : 0) + "." + slot + "." + num(row.hero) + "." + (hex ? colourAt[hex] : 0);
+				if (!grid[tag]) {
+					grid[tag] = [];
+					for (var back = 0; back < i; back++) grid[tag].push("");   // the columns before this row appeared
+					order.push(tag);
+				}
+				grid[tag][i] = String(num(row.value));
+			}
+			// One value per row-key per column: a row that is absent from this column is an EMPTY element, never a zero.
+			for (var k = 0; k < order.length; k++) {
+				var list = grid[order[k]];
+				while (list.length <= i) list.push("");
+			}
+		}
+		var times = [], lists = [], escaped = [];
+		for (i = 0; i < series.columns.length; i++) times.push(String(num(series.columns[i].t)));
+		for (i = 0; i < order.length; i++) lists.push(grid[order[i]].join("."));
+		for (i = 0; i < names.length; i++) escaped.push(nameField(names[i]));
+		var total = "", at;
+		if (series.total && series.total.length) {
+			var parts = [];
+			for (at = 0; at < series.total.length; at++) parts.push(String(num(series.total[at])));
+			total = parts.join(".");
+		}
+		var engineId = series.engineId === undefined || series.engineId === null ? -1 : num(series.engineId);
+		var payload = [
+			"2",
+			String(series.id || ""),
+			engineId,
+			nameField(series.label || ""),
+			String(series.kind || ""),
+			String(series.unit || ""),
+			num(series.scale),
+			escaped.join("!"),
+			colours.join("!"),
+			order.join("!"),
+			times.join("."),
+			lists.join("!"),
+			total
+		].join("~");
+		// THE LENGTH COUNTS ITSELF, exactly as the board's does: the page's check is `payload.length === len`, and its own
+		// digits are part of the number it reports, so three passes settle it (one to five digits cannot move it twice).
+		var len = "";
+		for (var pass = 0; pass < 3; pass++) {
+			var next = String(payload.length + 1 + len.length);
+			if (next === len) break;
+			len = next;
+		}
+		return payload + "~" + len;
+	}
+
+	// The shared graphs, when they belong to this match. `2d_native.js` writes one entry per type as each finishes its
+	// forty columns, which is the whole reason the delivery can be per type: the series are there to be taken, one at a time.
+	function graphsOf(match) {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { return null; }
+		if (!board || String(board.id) !== String(match)) return null;
+		var graphs = board.graphs || null;
+		return graphs && graphs.by ? graphs : null;
+	}
+
+	// THE NEXT SERIES TO SEND: the first in the reader's own order that has landed and has not been sent. Order matters, so
+	// a key that has not arrived yet STOPS the walk — a later type never overtakes soulsCollected or soulsBySource. A type
+	// the reader refused is spent: it is named once and skipped, because a curve with a hole is not data.
+	function nextGraph(match, graphs) {
+		var order = graphs.order || [], i;
+		for (i = 0; i < order.length; i++) {
+			var key = String(order[i]), tag = match + "|" + key;
+			if (st.gsent[tag]) continue;
+			if (graphs.by[key]) return { key: key, series: graphs.by[key] };
+			if (graphs.failed && graphs.failed[key]) return { key: key, why: String(graphs.failed[key]) };
+			if (graphs.at) return { key: key, why: "the pass ended without it" };
+			return null;
+		}
+		return null;
+	}
+
+	// ONE SERIES, ONE FRAGMENT, ONE SAME-DOCUMENT NAVIGATION. The board's `#g=` stays in the URL; the previous graph
+	// fragment is replaced, because the page has already applied it (see "ONE GRAPH FRAGMENT AT A TIME" above).
+	function sendGraphFragment(match, key, payload) {
+		if (!ok(ui.page) || !st.url) return false;
+		var held = String(st.url).split("#gs=")[0];
+		var target = held + "#gs=" + key + ":" + payload;
+		try {
+			ui.page.SetURL(target);
+		} catch (e) {
+			log("the graph fragment was refused: " + (e && e.message ? e.message : e));
+			return false;
+		}
+		st.url = target;
+		return true;
+	}
+
+	// The stream: one look every quarter second, one fragment per look, until the reader's order is spent. A quarter second
+	// is the same cadence the board's delivery uses and is slower than a type takes to read (~1.5 s), so a fragment is
+	// handed over within a quarter second of its series landing.
+	function watchGraphs(match, tries) {
+		if (!st.gwatch || st.gmatch !== match) return;
+		if (!st.open || st.id !== match || st.src !== 0 || !ok(ui.page)) {
+			st.gwatch = false;
+			st.gmatch = "";
+			log("the graphs for match " + match + " have nowhere to go: the page moved on");
+			return;
+		}
+		var graphs = graphsOf(match);
+		var next = graphs ? nextGraph(match, graphs) : null;
+		if (next) {
+			st.gsent[match + "|" + next.key] = 1;
+			st.gcount = st.gcount + 1;
+			if (next.why) {
+				log("graphs " + st.gcount + ": " + next.key + " was not read (" + next.why + "); nothing to send for it");
+			} else {
+				var payload = graphPayload(next.series);
+				if (!payload) {
+					log("graphs " + st.gcount + ": " + next.key + " has no payload; nothing to send for it");
+				} else if (!sendGraphFragment(match, next.key, payload)) {
+					log("graphs " + st.gcount + ": " + next.key + " could not be sent over the fragment; the page keeps what it has");
+					st.gwatch = false;
+					st.gmatch = "";
+					return;
+				} else {
+					st.gchars = st.gchars + payload.length;
+					log("graphs " + st.gcount + " of " + (graphs.count || "?") + ": " + next.key + " (" + next.series.kind + ", " +
+						next.series.columns.length + " column(s), " + payload.length + " chars) over #gs=" + next.key +
+						":…, no reload");
+				}
+			}
+			$.Schedule(GRAPH_POLL, function () { watchGraphs(match, tries - 1); });
+			return;
+		}
+		// Nothing to send this look: either the pass is still reading the type it is on, or it is over and everything the
+		// game could read has been handed over.
+		if (graphs && graphs.at) {
+			st.gwatch = false;
+			st.gmatch = "";
+			log("graphs for match " + match + " done: " + st.gcount + " fragment(s) sent" +
+				(st.gchars ? ", " + st.gchars + " characters in all" : "") + "; the page has every series the game could read");
+			return;
+		}
+		if (tries <= 0) {
+			st.gwatch = false;
+			st.gmatch = "";
+			log("the graphs for match " + match + " never finished arriving; the page keeps the series it has");
+			return;
+		}
+		$.Schedule(GRAPH_POLL, function () { watchGraphs(match, tries - 1); });
+	}
+
+	// `2DPS:WANT:GRAPHS <id>` from the page's title. Ignored when it names another match, when no page of ours is open on
+	// it, and when a stream is already running — the same guards the board's request has, for the same reasons.
+	function askGraphs(text) {
+		var match = String(text === undefined || text === null ? "" : text).replace(/[^0-9]/g, "");
+		if (!/^\d{6,20}$/.test(match)) {
+			log("a graphs request came without a match id; ignoring it (" + String(text || "").trim() + ")");
+			return;
+		}
+		var served = st.id || boardId();
+		if (served !== match) {
+			log("a graphs request for match " + match + " but " + (served || "no match") + " is the one served; ignoring it");
+			return;
+		}
+		if (!st.open || st.src !== 0 || !ok(ui.page)) {
+			log("a graphs request for match " + match + " while no page of ours is open on it; ignoring it");
+			return;
+		}
+		if (st.gwatch && st.gmatch === match) {
+			log("match " + match + ": a graphs stream is already running; not starting a second");
+			return;
+		}
+		st.gwatch = true;
+		st.gmatch = match;
+		log("the page asked for the graphs of match " + match + "; one fragment per type, as each is read");
+		watchGraphs(match, GRAPH_TRIES);
 	}
 
 	// WHICH TILE WAS PRESSED, when this page cannot name the match.	//
@@ -800,6 +1111,7 @@ function localAccountId(){
 			}
 			// THE PAGE ASKING FOR THE BAND ITS URL DID NOT CARRY. Checked before the match title because both start with
 			// `2DPS:` and a request is the narrower pattern; see WANT_BAND above and askBand() below.
+			if (said.indexOf(WANT_GRAPHS) === 0) { askGraphs(said.slice(WANT_GRAPHS.length)); return; }
 			if (said.indexOf(WANT_BOARD) === 0) { askBoard(said.slice(WANT_BOARD.length)); return; }
 			if (said.indexOf(WANT_BAND) === 0) { askBand(said.slice(WANT_BAND.length)); return; }
 			var shown = /^2DPS:MATCH (\d{6,20})/.exec(said);
@@ -815,6 +1127,12 @@ function localAccountId(){
 	}
 
 	function dropPage() {
+		// A new document has nothing: the graph stream's bookkeeping belongs to the panel that is going away.
+		st.gsent = {};
+		st.gmatch = "";
+		st.gwatch = false;
+		st.gcount = 0;
+		st.gchars = 0;
 		if (!ok(ui.page)) { ui.page = null; }
 		else {
 			var doomed = ui.page;

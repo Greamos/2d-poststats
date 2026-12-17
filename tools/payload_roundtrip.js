@@ -799,7 +799,9 @@ function main() {
     // The console is not a log file: the whole session is capped, and a dump asked for after the cap says so instead of
     // emitting anything. (The loop is bounded here because the cap makes further dumps no-ops — in the game there is one
     // dump per page show, not a loop.)
-    for (let i = 0; i < 40; i++) api.dumpTree(wide, 1, 50, "repeat");
+    // Enough repeats to exhaust whatever DUMP_MAX is: the page dump made the cap 4200, so 40 rounds of 51 lines no longer
+    // reached it. The assertion is about the cap holding, not about the number.
+    for (let i = 0; i < 200; i++) api.dumpTree(wide, 1, 50, "repeat");
     assert.ok(api.spent() <= api.cap(), "the cap holds: " + api.spent() + " lines against a cap of " + api.cap());
     lines.length = 0;
     api.dumpTree(wide, 1, 50, "after the cap");
@@ -994,7 +996,8 @@ function main() {
       "function idOf(panel) { try { return String(panel.id === undefined || panel.id === null ? \"\" : panel.id); } catch (e) { return \"\"; } }",
       extract(reader, "secs"), extract(reader, "inlineColour"), extract(reader, "swatchColour"), extract(reader, "barColour"),
       extract(reader, "heroOf"),
-      extract(reader, "textsOf"), extract(reader, "tipRow"), extract(reader, "isRow"), extract(reader, "tipStructure"),
+      extract(reader, "textsOf"), extract(reader, "valueIn"), extract(reader, "tipRow"), extract(reader, "isRow"),
+      extract(reader, "holdsRow"), extract(reader, "tipStructure"),
       extract(reader, "tipRows"), extract(reader, "readTip"), extract(reader, "colourMapFor"), extract(reader, "playerOf"),
       extract(reader, "sumByColour"), extract(reader, "columnTotals"), extract(reader, "teamOfName"),
       extract(reader, "pairFromPlayers"), extract(reader, "pairOf")].join("\n\n");

@@ -86,6 +86,49 @@ var N2D = (function () {
 		return isFinite(n) ? n : 0;
 	}
 
+	// ================================ WHAT A TOOLTIP'S NUMBER ACTUALLY IS ================================
+	//
+	// "13,050" IS NOT THE ONLY SHAPE A VALUE COMES IN. Two tooltips from the owner's own client, 2026-12-18:
+	//
+	//   Crowd Control Received, 28:34 — Movement Slow 1.11s | Sleep 2.33s | Disarm 1.88s | Silence 1.30s | Stun 1.06s |
+	//                                   Immobilize 0.56s
+	//   Souls by Source, 32:39 — Troopers 13,050 (48%) | Team Catch-Up 3,906 (14%) | … | Denies 111 (0%) | total 27,015
+	//
+	// `num()` strips everything that is not a digit or a minus, which turns "2.33s" into 233 — the right answer by luck for
+	// hundredths of a second, and the wrong one for "12.5s" (125 against 1250). And WORSE than a wrong number: the old
+	// "is this text a number" test was `/^[-+]?[\d.,\s]+$/`, which a unit suffix fails, so "1.11s" read as a NAME and the
+	// row then had no value at all — the whole tooltip was refused as "a row whose texts resolve to no number". Every
+	// graph whose values carry a unit was therefore unreadable, not merely mis-scaled.
+	//
+	// SO A VALUE IS THREE THINGS: the integer, the unit printed beside it, and how many decimals it printed. `scale` is
+	// what makes the integer exact: 2.33s is 233 at scale 2, 1.30s is 130 at scale 2 (the trailing zero is kept by the
+	// scale, not lost in the number), and 13,050 souls is 13050 at scale 0. The page divides by 10^scale and prints the
+	// unit, so "1.30s" comes back as "1.30s" and not as "1.3 souls".
+	//
+	// WHICH SEPARATOR IS WHICH. The last separator is the DECIMAL one when it is followed by one to three digits and either
+	// the tooltip named a unit ("2.33s") or another separator came before it ("1.234,56"); otherwise a three-digit group
+	// behind a separator is a thousands mark, which is how every count in this game is printed ("13,050", "1 234").
+	function valueIn(text) {
+		var raw = String(text === undefined || text === null ? "" : text).replace(/\s+/g, " ").replace(/^ | $/g, "");
+		if (!raw) return null;
+		var hit = /^(-?[\d.,\u00A0 ]+?)\s*([A-Za-z%]{0,4})$/.exec(raw);
+		if (!hit) return null;
+		var core = hit[1].replace(/[\u00A0 ]/g, ""), unit = hit[2] || "", sign = 1;
+		if (!/\d/.test(core)) return null;
+		if (core.charAt(0) === "-") { sign = -1; core = core.slice(1); }
+		var scale = 0, whole = core, last = Math.max(core.lastIndexOf("."), core.lastIndexOf(","));
+		if (last >= 0) {
+			var tail = core.slice(last + 1), rest = core.slice(0, last);
+			var decimal = /^\d+$/.test(tail) && tail.length <= 3 && (tail.length !== 3 || unit || /[.,]/.test(rest));
+			if (decimal) { scale = tail.length; whole = rest.replace(/[.,]/g, "") + tail; }
+			else whole = core.replace(/[.,]/g, "");
+		}
+		if (!/^\d+$/.test(whole)) return null;
+		var n = parseInt(whole, 10);
+		if (!isFinite(n)) return null;
+		return { value: sign * n, unit: unit, scale: scale };
+	}
+
 	// A FAULT IS SAID ONCE PER PASS. The graphs pass meets the same unreadable shape at every column of forty, and forty
 	// copies of one sentence is a log nobody reads; the first one, with the column it happened at, is the diagnosis.
 	function once(key, msg) {
@@ -348,6 +391,49 @@ var N2D = (function () {
 	var TYPE_SOULS = ["#Citadel_GraphType_NetWorth", "Souls Collected", 0];
 	var TYPE_SOURCES = ["#Citadel_GraphType_SoulsBySource", "Souls by Source", 4];
 
+	// ============================ THE SEVENTEEN TYPES THE DROPDOWN OFFERS ============================
+	//
+	// The owner's screenshot lists seventeen, and the page draws two of them today. This table is the order the pass reads
+	// them in AND the order the page is told to expect them in (`$.PS2DBoard.graphs.order`): `soulsCollected` first — it is
+	// the band pass's own forty hovers, so it costs nothing extra and lands first — then `soulsBySource`, then the rest in
+	// the screenshot's order. Each entry is [the key the page is told, the type spec], and the spec is the shape this file
+	// already had: [localization token, English label, the id seen live].
+	//
+	// WHERE THE IDS COME FROM, AND WHICH ONES ARE NOT GUESSED. Eight are measured: `Souls Collected` = 0 and
+	// `Souls by Source` = 4 on this client, and 1/2/6/5/7/11 for Kills, Deaths, Healing, Damage Breakdown, Damage Dealt by
+	// Type and Damage from Players were seen live on client 6864 by the sibling board (`mods/detailed-postgame`,
+	// `pg_board.js` TL_GENERAL / TL_SOURCES / TL_DAMAGE / TL_DTYPE / TL_TAKEN). Those eight are only the FALLBACK: every
+	// type is asked for by its own label first (idForLabel), which is the primary route for all seventeen. The nine
+	// carrying -1 have never been identified on any client, so they are never set blind — `resolveType` refuses them and
+	// the pass skips that type with one log line. The tokens on those nine are the expected names, and a wrong one is
+	// harmless: `typeName` uses a token only when `$.Localize` resolves it, and falls back to the English label otherwise.
+	// THE THIRD ELEMENT IS THE SERIES' DEFAULT UNIT, used when a tooltip's rows print no unit of their own: "souls" for the
+	// souls graphs, "health" for healing, "damage" for damage, "count" for the ones that count events, "s" for the crowd
+	// control (whose rows print "2.33s" and therefore override this with the unit and the scale they carry). The page maps
+	// the token; a token it does not know is printed after the number as it stands.
+	var GRAPH_TYPES = [
+		["soulsCollected", TYPE_SOULS, "souls"],
+		["soulsBySource", TYPE_SOURCES, "souls"],
+		["soulsPerMinute", ["#Citadel_GraphType_NetWorthPerMinute", "Souls per Minute", -1], "soulsPerMin"],
+		["kills", ["#Citadel_GraphType_Kills", "Kills", 1], "count"],
+		["deaths", ["#Citadel_GraphType_Deaths", "Deaths", 2], "count"],
+		["healing", ["#Citadel_GraphType_Healing", "Healing", 6], "health"],
+		["laneStats", ["#Citadel_GraphType_LaneStats", "Lane Stats", -1], "count"],
+		["permanentBuffs", ["#Citadel_GraphType_PermanentBuffs", "Permanent Buffs", -1], "count"],
+		["damageBreakdown", ["#Citadel_GraphType_DamageBreakdown", "Damage Breakdown", 5], "damage"],
+		["damageDealtByType", ["#Citadel_GraphType_DamageType", "Damage Dealt by Type", 7], "damage"],
+		["healingByType", ["#Citadel_GraphType_HealingType", "Healing by Type", -1], "health"],
+		["regenByType", ["#Citadel_GraphType_RegenType", "Regen by Type", -1], "health"],
+		["damageToPlayers", ["#Citadel_GraphType_DamageDealt", "Damage to Players", -1], "damage"],
+		["damageFromPlayers", ["#Citadel_GraphType_DamageTaken", "Damage from Players", 11], "damage"],
+		["damageMitigatedBySource", ["#Citadel_GraphType_DamageMitigated", "Damage Mitigated by Source", -1], "damage"],
+		["crowdControlDealt", ["#Citadel_GraphType_CCDealt", "Crowd Control Dealt", -1], "s"],
+		["crowdControlReceived", ["#Citadel_GraphType_CCReceived", "Crowd Control Received", -1], "s"]
+	];
+	// Three unanswered columns in one type is a shape this file does not read, not a slow frame: the rest of the type is
+	// abandoned without hovering it (see readOneType), so a type that cannot be read costs three tooltips, not forty.
+	var FAULT_LIMIT = 3;
+
 	// WHAT THE GRAPH LOOKS LIKE, READ ONCE AND PUT BACK ONCE. The owner sees the stock graph rebuild three times while the
 	// pass swaps pages, because every `setSelected` rebuilds it — including the ones that set what is already set. So the
 	// pass reads the state before it touches anything, writes only when the state differs, and puts the recorded state back
@@ -457,8 +543,15 @@ var N2D = (function () {
 	// TURN IT OFF: set DUMP to false (or delete this block and the three call sites) once the shape is known. It reads
 	// panels and logs; it keeps no state anything else consults, it schedules nothing, and it cancels nothing.
 	var DUMP = true;             // diagnostic: remove or set false once the shape is known
-	var DUMP_MAX = 700;          // lines per page show: this round dumps three deep trees, so 400 was too few
-	var dumped = { root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
+	/* LINES PER PAGE SHOW. It was 700, and that was enough for three deep dumps of the graph area — 222 `dump:` lines have
+	   been read out of the console and every one of them was the graph. The one-shot PAGE dump below is 4000, and it runs
+	   FIRST (see readGraphs), so this ceiling has to sit above it or the page would be cut off exactly where the question is:
+	   the scoreboard rows are behind the header, four carousel screens and the panels this mod mounts. 4200 leaves the page
+	   its 4000 and 200 for the graph root, the canvas and the tooltip, which is more than those needed when they were the
+	   only dumps. If the page alone eats the budget, the graph dumps say so in one line each and the page's dump is the one
+	   that survives — which is the right way round while `#PlayerColor` is still an open question. */
+	var DUMP_MAX = 4200;
+	var dumped = { page: false, root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
 	var dumpedLines = 0;
 	var DUMP_DEPTH = 8;          // a panel tree is deeper than it is interesting; the sibling board stops at 8 as well
 
@@ -710,6 +803,12 @@ var N2D = (function () {
 		return out.length ? out.join(", ") : "nothing";
 	}
 	var graphFault = "";         // why the band pass gave up, if it did: "notooltip", "rows" or "pairing"
+	// THE LAST CLOCK THIS WHOLE PASS READ, whatever the type. Every type is read over the same forty columns, so the last
+	// column's clock is the match duration for all of them and a column's own clock is unique to it — which makes the
+	// previous clock the right evidence that a tooltip has been re-drawn, INCLUDING the first column after a type change,
+	// where the tooltip on screen may still be the previous type's last column. Seeded chain: the band pass leaves its last
+	// clock here, and each type starts its walk from it.
+	var graphClock = -1;
 	var lastRows = -1;           // the last tooltip row count this pass actually saw: 2 means the team view
 	var graphState = null;       // the graphs pass that is running, so a wake can cancel it; see wake()
 	var graphDone = "";          // the match whose graphs were already read: one pass per match, not one per poll
@@ -797,9 +896,13 @@ var N2D = (function () {
 		if (rest.length % 3 !== 0 || !rest.length) return null;
 		var rows = [];
 		for (var i = 0; i < rest.length; i += 3) {
-			rows.push({ name: rest[i], value: num(rest[i + 1]), hero: 0, color: "", pct: null });
+			// valueIn, not num(): a token parse that meets "2.33s" must not read it as a name and lose the row (see valueIn).
+			var parsed = valueIn(rest[i + 1]);
+			rows.push({ name: rest[i], value: parsed ? parsed.value : 0, hero: 0, color: "", pct: null,
+				unit: parsed ? parsed.unit : "", scale: parsed ? parsed.scale : 0 });
 		}
-		return { time: secs(tokens[at]), rows: rows, total: total === null ? null : num(total), sig: tokens.join("|") };
+		var whole = total === null ? null : valueIn(total);
+		return { time: secs(tokens[at]), rows: rows, total: whole ? whole.value : null, sig: tokens.join("|") };
 	}
 
 	// "27:51" -> 1671, or -1 when it is not a clock.
@@ -848,57 +951,85 @@ var N2D = (function () {
 		return out;
 	}
 
-	// ONE ROW: {name, hero, color, value, pct}, or null when the row says nothing this file can use.
-	// The value is the LAST non-percent text and the percent is the text with a "%" in it, so the shape is decided by what
-	// the texts are rather than by how many there are — which is what lets the same walk read a player row (two texts) and
-	// a named row (three) without a class name to tell them apart.
+	// ONE ROW: {name, hero, color, value, pct, unit, scale}, or null when the row says nothing this file can use.
+	// The value is the LAST text that parses as a value (see valueIn: "13,050", "2.33s") and the percent is the text with a
+	// "%" in it, so the shape is decided by what the texts are rather than by how many there are — which is what lets the
+	// same walk read a player row (two texts, no name), a named category row (three texts: name, value, percent) and a
+	// timed row ("Movement Slow 1.11s") without a class name to tell them apart.
 	function tipRow(panel) {
-		var texts = textsOf(panel), value = null, pct = null, name = "", i;
+		var texts = textsOf(panel), value = null, pct = null, name = "", unit = "", scale = 0, i;
 		for (i = 0; i < texts.length; i++) {
 			if (texts[i].indexOf("%") >= 0) { pct = Math.abs(num(texts[i])); continue; }
 			if (/^\d+:\d\d$/.test(texts[i])) continue;             // a clock inside a row is the column's time
-			if (/^[-+]?[\d.,\s]+$/.test(texts[i])) value = num(texts[i]);
+			var parsed = valueIn(texts[i]);
+			if (parsed) { value = parsed.value; unit = parsed.unit; scale = parsed.scale; }
 			else if (!name) name = texts[i];
 		}
 		// A value that arrives after the name (name, value, percent) leaves `value` as the last number, which is the one
 		// wanted; a row that is a name and a percent only has no number, and is not a series row.
 		if (value === null) return null;
-		return { name: name, hero: heroOf(panel), color: barColour(panel), value: value, pct: pct === null ? 0 : pct };
+		return { name: name, hero: heroOf(panel), color: barColour(panel), value: value, pct: pct === null ? 0 : pct,
+			unit: unit, scale: scale };
 	}
 
-	// A CONTAINER IS A ROW WHEN IT IS MADE OF A BAR AND A HERO — the only mark this client gives a row (§46 dump: every
-	// player row is `#ColorBar`, `#HeroImage`, value, percent, in that order, and the containers themselves carry no
-	// class). A client that names its rows in text still has the bar and the hero, so this finds those rows too.
+	// A CONTAINER IS A ROW WHEN IT IS MADE OF A BAR AND A HERO — the only mark this client gives a *player* row (§46 dump:
+	// every player row is `#ColorBar`, `#HeroImage`, value, percent, in that order, and the containers themselves carry no
+	// class) — OR when it is a NAME AND A NUMBER, which is what the category rows are: "Troopers 13,050 (48%)",
+	// "Movement Slow 1.11s", "Bullet Resist 5,368 (61%)" (the owner's tooltips, 2026-12-18). A client that names its rows in
+	// text still has the bar and the hero, so this finds those rows too; and it refuses a container of rows, which is what a
+	// group of two category rows under one wrapper would look like (the wrapper has no numbers of its own).
+	function holdsRow(panel) {
+		var kids = ok(panel) && panel.Children ? panel.Children() : [];
+		for (var i = 0; i < kids.length; i++) if (isRow(kids[i])) return true;
+		return false;
+	}
+
 	function isRow(panel) {
 		if (!ok(panel)) return false;
-		var kids = panel.Children ? panel.Children() : [], bar = false, hero = false;
-		for (var i = 0; i < kids.length; i++) {
+		var kids = panel.Children ? panel.Children() : [], bar = false, hero = false, numbers = 0, texts = 0, i;
+		for (i = 0; i < kids.length; i++) {
 			var id = idOf(kids[i]);
-			if (id === TIP_BAR) bar = true;
-			else if (id === TIP_HERO) hero = true;
+			if (id === TIP_BAR) { bar = true; continue; }
+			if (id === TIP_HERO) { hero = true; continue; }
+			if (typeOf(kids[i]) !== "Label") continue;
+			var text = String(kids[i].text === undefined || kids[i].text === null ? "" : kids[i].text);
+			text = text.replace(/\s+/g, " ").replace(/^ | $/g, "");
+			if (!text) continue;
+			texts++;
+			if (valueIn(text)) numbers++;
 		}
-		return bar || hero;
+		if (bar || hero) return true;
+		// TWO TO FOUR TEXTS, at least one of them a number: a row is a name and a number ("Movement Slow 1.11s"), or a
+		// name, a number and a percent ("Troopers 13,050 (48%)"), and never a flat list — a tooltip whose rows are bare
+		// labels in one container would otherwise read as ONE row, which is exactly the misalignment the token parse below
+		// is kept for.
+		if (texts >= 2 && texts <= 4 && numbers >= 1) return !holdsRow(panel);
+		return false;
 	}
 
-	// THE TOOLTIP, READ BY ITS STRUCTURE -> { time, rows, sig } or null, with `tipFault` saying why not.
-	// The rows live under `Contents`; the clock row is the first child that holds one clock-shaped text. A row whose texts
-	// do not resolve to a number is refused WHOLE rather than dropped — a sum with a player silently missing is a lead
-	// that never happened — and the refusal is logged so the shape can be fixed rather than guessed at.
+	// THE TOOLTIP, READ BY ITS STRUCTURE -> { time, rows, total, sig } or null, with `tipFault` saying why not.
+	// The rows live under `Contents`; the clock row is the first child that holds one clock-shaped text, and a lone number
+	// in that same shape is the tooltip's TOTAL — which is a real field on the owner's client: the souls by source ends
+	// "… | Denies 111 | 27,015" (2026-12-18, 32:39) and the damage mitigated ends "… | Evasion 58 | 8,868". A row whose
+	// texts do not resolve to a number is refused WHOLE rather than dropped — a sum with a player silently missing is a
+	// lead that never happened — and the refusal is logged so the shape can be fixed rather than guessed at.
 	function tipStructure() {
 		var tip = tooltip();
 		if (!ok(tip)) { tipFault = "there is no tooltip panel"; return null; }
 		try { if (tip.visible === false) { tipFault = "the tooltip is not visible"; return null; } } catch (e) { /* drawn */ }
 		var contents = tip.FindChildTraverse(TIP_CONTENTS);
 		var root = ok(contents) ? contents : tip;
-		var time = -1, rows = [], i;
+		var time = -1, total = null, rows = [], i;
 		function walk(panel, depth) {
 			if (!ok(panel) || depth > 8) return;
 			try { if (panel.visible === false) return; } catch (e) { /* drawn */ }
 			var kids = panel.Children ? panel.Children() : [];
-			// the clock row: one child, and that child is a clock
+			// the clock row is one child and that child is a clock; a lone number in the same place is the total
 			if (kids.length === 1 && typeOf(kids[0]) === "Label") {
 				var only = textsOf(panel)[0] || "";
 				if (secs(only) >= 0 && time < 0) { time = secs(only); return; }
+				var lone = valueIn(only);
+				if (lone && total === null) { total = lone.value; return; }
 			}
 			if (isRow(panel)) {
 				rows.push(tipRow(panel));
@@ -910,7 +1041,7 @@ var N2D = (function () {
 		if (time < 0) time = secs(tipTokens()[0] || "");
 		if (time < 0) { tipFault = "no clock in the tooltip"; return null; }
 		if (!rows.length) {
-			tipFault = "no row built of a #" + TIP_BAR + " or a #" + TIP_HERO + " under " +
+			tipFault = "no row built of a #" + TIP_BAR + ", a #" + TIP_HERO + " or a name and a number under " +
 				(ok(contents) ? "#" + TIP_CONTENTS : "the tooltip");
 			return null;
 		}
@@ -924,7 +1055,7 @@ var N2D = (function () {
 		for (i = 0; i < rows.length; i++) {
 			sig += "|" + (rows[i].color || "-") + ":" + (rows[i].hero || 0) + ":" + rows[i].name + ":" + rows[i].value;
 		}
-		return { time: time, rows: rows, sig: sig };
+		return { time: time, rows: rows, total: total, sig: sig };
 	}
 
 	// WHICH READER ANSWERS. Structure first — the row shapes this client actually draws — and the token parse only when the
@@ -976,6 +1107,17 @@ var N2D = (function () {
 	function typeId(graphs, spec) {
 		var found = idForLabel(graphs, typeName(spec));
 		return found < 0 ? spec[2] : found;
+	}
+
+	// THE ID A TYPE RESOLVES TO, AND HOW — or null when nothing names it. `typeId` answers a number for a type this file
+	// has always read; this one has to answer "I do not know", because fifteen of the seventeen have never been set on this
+	// client: the dropdown's own menu is asked first, the id seen live is the same fallback TYPE_SOULS has always used, and
+	// a type carrying neither is refused rather than pointed at whatever `type_-1` happens to be.
+	function resolveType(graphs, spec) {
+		var found = idForLabel(graphs, typeName(spec));
+		if (found >= 0) return { id: found, how: "the dropdown names it" };
+		if (typeof spec[2] === "number" && spec[2] >= 0) return { id: spec[2], how: "the id seen live" };
+		return null;
 	}
 
 	function labelText(panel) {
@@ -1212,7 +1354,7 @@ var N2D = (function () {
 		var graphs = graphRoot(), cols = columns(graphs);
 		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
 		var totals = [match.teams[0].totals.stats.souls, match.teams[1].totals.stats.souls];
-		var last = cols.length - 1, prev = "", pairs = [], final = null, sawRows = -1;
+		var last = cols.length - 1, prev = "", pairs = [], times = [], final = null, finalTime = -1, sawRows = -1;
 		/* THE CLOCK IS WHAT CHANGES PER COLUMN, NOT THE VALUES. Measured 2026-12-17 17:20: forty columns took ten
 		   seconds, and `runList` allows eight frame attempts a step — so the columns that cost the full wait are the ones
 		   whose numbers are IDENTICAL to the previous column's, which on a flat stretch of the curve is most of them: the
@@ -1291,17 +1433,18 @@ var N2D = (function () {
 						}
 						return null;
 					}
-					return { sig: tip.sig, pair: got.pair, rows: tip.rows.length, how: got.how };
+					return { sig: tip.sig, pair: got.pair, rows: tip.rows.length, how: got.how, time: tip.time };
 				},
 				take: function (got) {
 					prev = got.sig;
-					if (tip.time !== undefined && tip.time >= 0) prevTime = tip.time;
+					if (tip.time !== undefined && tip.time >= 0) { prevTime = tip.time; graphClock = tip.time; }
 					seen.kept++;
 					seen.how[got.how] = (seen.how[got.how] || 0) + 1;
 					if (!seen.few || got.rows < seen.few) seen.few = got.rows;
 					if (got.rows > seen.many) seen.many = got.rows;
 					if (index < 0) {
 						final = got.pair;
+						finalTime = got.time;
 						// THE IDENTIFICATION, ON THE EVIDENCE. The dropdown's own answer is a convenience that does not even
 						// arrive on this client; what makes this the souls graph is that its last column is this match's two
 						// team totals, to within a soul or two — stated in two rows in the team view, or added up from one row
@@ -1310,7 +1453,7 @@ var N2D = (function () {
 							(got.how === "colours" ? "adds up from " + got.rows + " player rows by their colours to"
 								: got.how === "pair" ? "pairs with" : "adds up from " + got.rows + " named rows to") +
 							" the team totals (" + final[0] + " / " + final[1] + " against " + totals[0] + " / " + totals[1] + ")");
-					} else pairs[index] = got.pair;
+					} else { pairs[index] = got.pair; times[index] = got.time; }
 				}
 			};
 		}
@@ -1335,7 +1478,7 @@ var N2D = (function () {
 			},
 			take: function (tip) {
 				prev = tip.sig;
-				if (tip.time !== undefined && tip.time >= 0) prevTime = tip.time;
+				if (tip.time !== undefined && tip.time >= 0) { prevTime = tip.time; graphClock = tip.time; }
 				sawRows = tip.rows.length;
 				lastRows = tip.rows.length;
 				// The first row count of the pass is the reader's own view, and it is what the restore goes back to.
@@ -1397,13 +1540,34 @@ var N2D = (function () {
 				(why ? "; dropped " + why : "") +
 				"; read by " + by +
 				", colours " + map.named + " of " + map.total + " players named" + (map.twins ? " (" + map.twins + " shared)" : ""));
-			if (!allRead || !final) { onDone(null, graphFault); return; }
+			if (!allRead || !final) { failGraph(match, "soulsCollected", graphFault || "the band"); onDone(null, graphFault); return; }
 			var band = [];
 			for (var i = 0; i < last; i++) {
-				if (!pairs[i]) { onDone(null, graphFault || "pairing"); return; }   // a gap voids the field: a shifted band is a wrong lead
+				if (!pairs[i]) { failGraph(match, "soulsCollected", graphFault || "pairing"); onDone(null, graphFault || "pairing"); return; }   // a gap voids the field: a shifted band is a wrong lead
 				band.push(pairs[i][0] - pairs[i][1]);
 			}
 			band.push(final[0] - final[1]);
+			/* THE FIRST SERIES, OUT OF THE HOVERS ALREADY SPENT. `soulsCollected` is what the band pass has just read at
+			   every column, so it is published here rather than read again by the type pass: forty more hovers would buy the
+			   page nothing it does not now have, and would push the series it draws the timeline from behind fifteen others.
+			   The rows are the two team numbers `columnTotals` resolved — not the tooltip's raw rows, whose team order is
+			   only known while `pairOf` is deciding it — so `slot` is the team and this series is `kind: "pair"`. */
+			var collected = [], resolved = resolveType(graphs, TYPE_SOULS);
+			for (i = 0; i < last; i++) {
+				collected.push({ t: times[i], rows: [
+					{ slot: 0, hero: 0, color: "", value: pairs[i][0] },
+					{ slot: 1, hero: 0, color: "", value: pairs[i][1] }
+				] });
+			}
+			collected.push({ t: finalTime, rows: [
+				{ slot: 0, hero: 0, color: "", value: final[0] },
+				{ slot: 1, hero: 0, color: "", value: final[1] }
+			] });
+			publishGraph(match, {
+				id: "soulsCollected", label: typeName(TYPE_SOULS), engineId: resolved ? resolved.id : -1,
+				kind: "pair", unit: "souls", scale: 0,
+				columns: collected, total: [final[0], final[1]], at: Date.now()
+			});
 			onDone(band, "");
 		});
 	}
@@ -1454,9 +1618,20 @@ var N2D = (function () {
 		if (buttons > 12) buttons = 12;
 		var got = {}, prev = "", asked = 0, kept = 0, byHow = {}, dropped = {};
 		function tally(bag, key) { bag[key] = (bag[key] || 0) + 1; }
+		/* THE TEAM VIEW ALREADY ANSWERED THIS, AND A PICK IS ONLY WORTH MAKING WHEN A ROW CAN BE NAMED. Measured on the live
+		   client 2026-12-17 17:15: the scoreboard's rows are bare ("12 of 12 rows bare"), so no tooltip row can be named by
+		   colour, so all twelve picks read whichever tooltip happened to be open and all twelve were dropped. And that same
+		   client hands the whole team's labelled buckets over in the TEAM view of this very graph — "Troopers 13,050 |
+		   Team Catch-Up 3,906 | … | Denies 111 | 27,015" (owner's tooltip, 2026-12-18) — which the type pass reads and
+		   publishes as the `soulsBySource` series. So the enumeration is conditional on an identity existing at all: with
+		   colours on the scoreboard it still runs and still fills `$.PS2DBoard.sources`; with none it costs nothing and says
+		   so once, instead of twelve hovers that cannot name anybody. */
 		if (!map.named) {
-			once("sources:colour", "sources: the scoreboard's rows carry no readable #PlayerColor on this client (" + map.bare +
-				" of " + map.total + " rows bare), so a tooltip names no player: the souls by source are dropped");
+			say("sources: the scoreboard's rows carry no readable #PlayerColor on this client (" + map.bare + " of " +
+				map.total + " rows bare), so the twelve picks are not attempted: the team's labelled buckets are the " +
+				"soulsBySource series, read in the team view");
+			onDone(null);
+			return;
 		}
 
 		function step(n) {
@@ -1538,6 +1713,280 @@ var N2D = (function () {
 		});
 	}
 
+	// ============================ EVERY TYPE, READ AND HANDED OVER ONE AT A TIME ============================
+	//
+	// WHY A THIRD PASS, AND WHY IT IS SHAPED THIS WAY. The band needs team totals and forty columns; the souls by source
+	// needs one player's buckets at the last column. Neither of those is a series, and the page draws series. So the same
+	// two hovers are used for what they already answer (`band`, `sources`), and a third pass reads the *other* fifteen types
+	// column by column and leaves each result on the shared board the moment it is complete — one entry per type, in the
+	// table's order, so `2d_poststats.js` can hand the page one fragment per type as each lands instead of after all of them.
+	//
+	// THE COST IS THE PART WORTH WRITING DOWN. Tonight forty columns took ten seconds because a step waited for the whole
+	// tooltip signature to change, and on a flat stretch of a curve two neighbouring columns have identical numbers: the
+	// step burned its eight attempts on a read it already had (see the note in passBand). The clock is different at every
+	// column, so that is what a step waits for — one frame for the hover to land and one for the tooltip to fill, which is
+	// 2–3 frames a column, 40 columns ≈ 1.4 s a type. Measured in `tools/graph_types_harness.js`; the number this pass
+	// prints per type is the one to compare against it.
+	//
+	// WHAT A SERIES IS: `{ id, label, engineId, kind, columns: [{ t, rows: [{ slot, hero, color, value }] }], total, at }`.
+	// `id` is the key from GRAPH_TYPES (the page keys its tabs on it), `t` is the tooltip's own clock in seconds, `slot` is
+	// the player's 0..11 slot when the scoreboard's colours can name the row's colour and -1 when they cannot (tonight they
+	// cannot: "12 of 12 rows bare"), `hero` is `#HeroImage.heroid` or 0 where the client gives none, `color` is the row's
+	// own `#ColorBar` colour verbatim, and `total` is the last column's two team numbers when the shape was a pair.
+	//
+	// AND WHAT A SERIES IS NOT. A column that answers nothing voids the type: a curve with a hole looks like data, and the
+	// page draws its own "reading the game's graphs…" until the series is there. Nothing here is invented — no zero for a
+	// missing row, no value for a column that did not answer, no team for a row whose identity is unknown.
+
+	// The shared board's graph slot: the order, the series that have landed, the types that were refused and why, and the
+	// clock that says the pass is over. Created on the board the moment the pass starts, so a page that asks early sees the
+	// full `order` and can say "6 of 17" instead of "nothing".
+	function graphsFor(match) {
+		var board = boardNow(match);
+		if (!board) return null;
+		var graphs = board.graphs, i;
+		if (!graphs || String(graphs.id) !== String(match.id)) {
+			graphs = { id: String(match.id), order: [], count: GRAPH_TYPES.length, by: {}, failed: {}, at: 0 };
+			board.graphs = graphs;
+		}
+		if (!graphs.order || !graphs.order.length) {
+			graphs.order = [];
+			for (i = 0; i < GRAPH_TYPES.length; i++) graphs.order.push(GRAPH_TYPES[i][0]);
+		}
+		return graphs;
+	}
+
+	function publishGraph(match, series) {
+		var graphs = graphsFor(match);
+		if (!graphs) {
+			say("graphs: the board was replaced while \"" + series.id + "\" was read; that series is dropped");
+			return;
+		}
+		graphs.by[series.id] = series;
+	}
+
+	// A TYPE THAT WAS NOT READ, AND WHY, IN ONE PLACE. The host sends nothing for it and says so once, because "no series
+	// arrived" and "the series was refused" are different sentences and the page behaves the same for both.
+	function failGraph(match, key, why) {
+		var graphs = graphsFor(match);
+		if (graphs) graphs.failed[key] = String(why || "not read");
+	}
+
+	// The pass is over, whatever it found. Stamped on every way out, like `graphsAt`, so a page that is still waiting can
+	// stop waiting instead of sitting on "reading…" for ever.
+	function graphsEnded(match) {
+		var graphs = graphsFor(match);
+		if (graphs) graphs.at = Date.now();
+	}
+
+	// ONE TOOLTIP = ONE COLUMN'S ROWS, in the tooltip's own order, with the player behind each colour when the scoreboard
+	// can name it. A colour two players share names neither, which is `twin` and stays -1: the page then draws the row by
+	// its colour and puts no player's face on it, which is the truth rather than a coin toss.
+	//
+	// AND THE NAME IS KEPT WHEN THE ROW HAS ONE, because on this client the named rows are the whole point: the souls by
+	// source is "Troopers 13,050 | Team Catch-Up 3,906 | … | Denies 111" and the damage mitigated is "Bullet Resist 5,368 |
+	// Melee Resist 2,450 | Spirit Resist 992 | Evasion 58" (owner's tooltips, 2026-12-18). A named row is a labelled
+	// CATEGORY, not a player, so it is never dropped for being "unnamed" — the name travels with the row all the way into
+	// the payload, where it is a dictionary entry the page prints beside the number.
+	function seriesRows(tip, map) {
+		var rows = [], i;
+		for (i = 0; i < tip.rows.length; i++) {
+			var row = tip.rows[i], colour = String(row.color || "");
+			var who = colour ? map.by[colour] : null;
+			rows.push({
+				name: String(row.name || ""),
+				slot: who && !who.twin ? who.slot : -1,
+				hero: row.hero || 0,
+				color: colour,
+				value: row.value
+			});
+		}
+		return rows;
+	}
+
+	// ONE SERIES HAS ONE UNIT, AND IT IS THE FIRST ROW'S — INCLUDING "no unit at all", which is a unit too (a bare count).
+	// Every row of every column is compared against it afterwards, and a disagreement voids the type rather than printing a
+	// number in the wrong unit: "2.33s" is seconds to two decimals and the scale is what makes 233 exact, so a series that
+	// mixed "1,200" and "1.5s" could not be drawn at all.
+	function unitOf(rows) {
+		if (!rows || !rows.length) return null;
+		return { unit: String(rows[0].unit || ""), scale: rows[0].scale || 0 };
+	}
+
+	// THREE KINDS, and the rule is the same for all of them: what a row IS, read from the rows themselves.
+	//   "pair"    every column gave exactly two rows and neither carried a colour: two teams, as the band sees them;
+	//   "named"   a row carried text — a labelled category ("Troopers", "Movement Slow"), which the page prints;
+	//   "players" rows carrying colours: one per player, which is what this client draws for the general graphs.
+	// "pair" is tested first because a two-row team tooltip names its teams ("The Amber Hand", "The Hidden King") and is
+	// still a pair; "named" beats "players" because a category row is not a player however it is coloured.
+	function kindOf(columns) {
+		var pair = true, named = false, i, r;
+		for (i = 0; i < columns.length; i++) {
+			var rows = columns[i].rows || [];
+			if (rows.length !== 2) pair = false;
+			for (r = 0; r < rows.length; r++) {
+				if (rows[r].color) pair = false;
+				if (rows[r].name) named = true;
+			}
+		}
+		if (pair) return "pair";
+		return named ? "named" : "players";
+	}
+
+	// THE SERIES' TOTAL: the tooltip's own last lone number when it printed one ("… | Denies 111 | 27,015"), which is what
+	// the panel itself calls the total; otherwise the two team numbers of a pair, which is the shape the band resolves. A
+	// list of one or two integers, or null — the page divides by 10^scale like any other value.
+	function seriesTotal(kind, columns, tipTotal) {
+		if (tipTotal !== null && tipTotal !== undefined) return [tipTotal];
+		if (kind !== "pair" || !columns.length) return null;
+		var last = columns[columns.length - 1].rows || [];
+		return last.length === 2 ? [last[0].value, last[1].value] : null;
+	}
+
+	// ONE TYPE, START TO FINISH: select it, put the graph in the TEAM view, hover every column and wait for the clock to
+	// change, then answer with the series or with the reason there is none.
+	//
+	// WHY THE TEAM VIEW, FOR EVERY TYPE. It is the view that answers most: the general graphs still come back one row per
+	// player with a colour each (that is the shape the band pass reads all forty columns of), while a per-source graph comes
+	// back with the whole TEAM's labelled buckets instead of one picked player's — "Troopers 13,050 | Team Catch-Up 3,906 | …
+	// | Denies 111 | 27,015" (owner's client, 2026-12-18, 32:39). In the player view the same tooltip is one player's
+	// buckets and needs a player pick for each of twelve, which is work this client cannot even name a player for. So the
+	// view is chosen once, for all seventeen types, and it is the one that needs no identity.
+	function readOneType(match, graphs, cols, key, spec, defaultUnit, state, onDone) {
+		var found = resolveType(graphs, spec), label = typeName(spec);
+		if (!found) {
+			say("graphs: " + key + " skipped: the dropdown does not name \"" + label + "\" and no id was ever seen for it");
+			onDone(null, "unresolved");
+			return;
+		}
+		var at = Date.now(), map = colourMapFor(match);
+		// THE SEED IS THE LAST CLOCK THE PASS READ, not -1: the first column of a new type must PROVE its tooltip was
+		// re-drawn, and the tooltip on screen at that instant may still be the previous type's last column.
+		var read = [], faults = 0, firstFault = "", stop = false, prevTime = graphClock, unit = null, lastTotal = null, mixed = 0;
+		// `stop` both abandons the type and keeps the rest of the walk free: a step that sees it hovers nothing.
+		function step(index) {
+			var column = cols[index];
+			return {
+				act: function () { if (!stop) hover(column); },
+				check: function (tries) {
+					if (stop) return { skip: true };
+					var tip = readTip();
+					if (!tip || !tip.rows.length) {
+						if (tries < FRAME_TRIES) return null;
+						return { bad: (tipFault || "no parsable tooltip") };
+					}
+					// THE CLOCK IS THE CHANGE WORTH WAITING FOR, never the values: two neighbouring columns of a flat stretch
+					// carry the same numbers, and waiting for those is what made forty columns cost ten seconds.
+					if (tip.time === prevTime && tries < FRAME_TRIES) return null;
+					return { tip: tip };
+				},
+				take: function (got) {
+					if (got.skip) return;
+					if (got.bad) {
+						faults++;
+						if (!firstFault) firstFault = "column " + index + ": " + got.bad;
+						// The first column answering nothing is a type this client does not draw a series for, and three
+						// unanswered columns in a row is a shape this file does not read: abandoning it costs three
+						// tooltips instead of forty.
+						if (index === 0 || faults >= FAULT_LIMIT) stop = true;
+						return;
+					}
+					if (got.tip.time >= 0) { prevTime = got.tip.time; graphClock = got.tip.time; }
+					// ONE UNIT PER SERIES, AND EVERY ROW OF EVERY COLUMN HAS TO AGREE WITH THE FIRST ONE (see unitOf).
+					var rows = seriesRows(got.tip, map), one;
+					for (one = 0; one < got.tip.rows.length; one++) {
+						var seen = { unit: String(got.tip.rows[one].unit || ""), scale: got.tip.rows[one].scale || 0 };
+						if (!unit) unit = seen;
+						else if (seen.unit !== unit.unit || seen.scale !== unit.scale) mixed++;
+					}
+					if (got.tip.total !== null && got.tip.total !== undefined) lastTotal = got.tip.total;
+					read.push({ t: got.tip.time, rows: rows });
+				}
+			};
+		}
+		var steps = [{
+			act: function () {
+				chooseType(graphs, spec);          // writes only when the label differs, and records that it wrote
+				asTeam(graphs, true);              // a convenience; the row count is the evidence
+				changeView(graphs, true, "the graph types are read in the team view, where a source graph names its buckets");
+			},
+			check: function () { return true; },
+			take: function () {}
+		}];
+		for (var c = 0; c < cols.length; c++) steps.push(step(c));
+		runList(steps, state, function (allRead) {
+			var took = ((Date.now() - at) / 1000).toFixed(1);
+			if (state.cancelled) { onDone(null, "cancelled"); return; }
+			if (!read.length) {
+				say("graphs: " + key + " voided after " + faults + " column(s) in " + took + " s (" + (firstFault || "no columns") + ")");
+				onDone(null, firstFault || "no columns");
+				return;
+			}
+			if (faults) {
+				say("graphs: " + key + " voided: " + faults + " of " + cols.length + " column(s) answered nothing (" + firstFault +
+					"), and a curve with a hole is not data");
+				onDone(null, firstFault);
+				return;
+			}
+			if (mixed) {
+				// A SERIES HAS ONE UNIT. A tooltip whose rows print two is a shape this file would have to convert, and a
+				// conversion nobody asked for is a number the page prints wrong: the type is voided, not approximated.
+				say("graphs: " + key + " voided: its rows print " + mixed + " number(s) in a different unit or scale from the " +
+					"first one (" + unit.unit + ", " + unit.scale + " decimal place(s)), and a series has one unit");
+				onDone(null, "units differ");
+				return;
+			}
+			var kind = kindOf(read), rows = 0, i;
+			for (i = 0; i < read.length; i++) if (read[i].rows.length > rows) rows = read[i].rows.length;
+			// A TYPE WHOSE ROWS PRINT NOTHING KEEPS THE TABLE'S OWN UNIT ("souls", "damage", "count") — a fact about the
+			// graph, not a guess about the number; a type whose rows print "s" keeps "s" and its decimals.
+			var series = {
+				id: key, label: label, engineId: found.id, kind: kind,
+				unit: unit && unit.unit ? unit.unit : String(defaultUnit || ""),
+				scale: unit ? unit.scale : 0,
+				columns: read, total: seriesTotal(kind, read, lastTotal), at: Date.now()
+			};
+			say("graphs: " + key + " (type_" + found.id + " by " + found.how + ", \"" + label + "\") " + read.length + " of " +
+				cols.length + " column(s), " + (rows === 1 ? "1 row" : rows + " rows") + " a column, " + kind + ", " +
+				series.unit + (series.scale ? " to " + series.scale + " decimal(s)" : "") + ", " + took + " s");
+			onDone(series, "");
+		});
+	}
+
+	// THE FIFTEEN THAT ARE NOT ALREADY READ, in the table's order, one at a time. `soulsCollected` is index 0 and is the
+	// band pass's own forty hovers (published there), so this starts at 1: `soulsBySource` next, then the rest.
+	function passTypes(match, state, onDone) {
+		var graphs = graphRoot(), cols = columns(graphs);
+		graphsFor(match);   // the order, before the first type is read, so the page can say how many are coming
+		if (!ok(graphs) || cols.length < 2) {
+			say("the other graph types are skipped: there is no #Graphs to read");
+			onDone();
+			return;
+		}
+		var started = Date.now(), index = 1, read = 0, skipped = 0, voided = 0;
+		saidOnce = {};
+		tipUse = { structure: 0, text: 0 };
+		function next() {
+			if (state.cancelled) { onDone(); return; }
+			if (index >= GRAPH_TYPES.length) {
+				say("graphs: " + read + " of " + GRAPH_TYPES.length + " type(s) read" +
+					(skipped ? ", " + skipped + " skipped" : "") + (voided ? ", " + voided + " voided" : "") +
+					" in " + ((Date.now() - started) / 1000).toFixed(1) + " s, soulsCollected included");
+				onDone();
+				return;
+			}
+			var key = GRAPH_TYPES[index][0], spec = GRAPH_TYPES[index][1], unit = GRAPH_TYPES[index][2];
+			index++;
+			readOneType(match, graphs, cols, key, spec, unit, state, function (series, why) {
+				if (series) { publishGraph(match, series); read++; }
+				else if (why === "unresolved") { failGraph(match, key, why); skipped++; }
+				else { failGraph(match, key, why); voided++; }
+				next();
+			});
+		}
+		next();
+	}
+
 	// THE PASS ITSELF, once per match and only after the board is in hand. What it finds goes onto the board object the URL
 	// builder already reads, so there is no second channel and no second message: `$.PS2DBoard.band` and
 	// `$.PS2DBoard.sources` are filled in when the graphs answer, and a press before that carries neither.
@@ -1550,12 +1999,23 @@ var N2D = (function () {
 		viewState = { saved: null, now: null, changed: false };
 		var matchPage = page(), graphs = graphRoot(), cols = ok(graphs) ? columns(graphs) : [], state = { cancelled: false };
 		if (DUMP) say("dump: readGraphs entered for match " + match.id);
+		/* THE PAGE ITSELF, ONCE PER PAGE SHOW, AND BEFORE ANY GRAPH DUMP — 222 `dump:` lines have been read out of the
+		   console and every one of them was the graph area. The page where the numbers live has never been dumped, and it is
+		   where the missing identity is: whether a scoreboard row carries its colour under an id nobody has looked for
+		   (`#PlayerColor` reads empty on 12 of 12 rows, which is why the souls by source cannot name a player). Depth 8 and
+		   4000 lines is the whole of it: the header, the four carousel screens, the scoreboard's two teams, the graphs, the
+		   footer and the panels this mod mounts. It is claimed FIRST so a budget spent on the graph cannot hide it. */
+		if (DUMP && !dumped.page) {
+			dumped.page = true;
+			dumpTree(matchPage, DUMP_DEPTH, 4000, "post-game page");
+		}
 		// THE PASS IS OVER, WHATEVER IT FOUND. `graphsAt` is stamped on every way out — including the two that read nothing —
 		// because the host waits on it to know whether a re-open could carry a band yet. Without it, a page whose graph can
 		// never be read would be told "not yet" forever, and the board it asked for would never be delivered.
 		function over() {
 			var done = boardNow(match);
 			if (done) done.graphsAt = Date.now();
+			graphsEnded(match);     // and the graph slot says the same, so a page waiting on a series stops waiting
 			restoreGraph(graphs);   // nothing has been changed on these ways out, and this is a no-op if so
 		}
 		if (!ok(matchPage)) { say("no post-game page to read: no band, no souls by source"); dumpExit("no page"); over(); return; }
@@ -1585,7 +2045,11 @@ var N2D = (function () {
 			}
 		}
 		var saved = readType(graphs);
-		say("reading the graphs: " + cols.length + " columns for the band, then the souls by source (" +
+		var known = 0, spec, i;
+		for (i = 0; i < GRAPH_TYPES.length; i++) { spec = GRAPH_TYPES[i][1]; if (resolveType(graphs, spec)) known++; }
+		say("reading the graphs: " + cols.length + " columns for the band, then the souls by source, then the other " +
+			(GRAPH_TYPES.length - 2) + " type(s) the dropdown offers (" + known + " of " + GRAPH_TYPES.length +
+			" resolve by label or by an id seen live; the rest are skipped, not guessed) (" +
 			(saved ? "the dropdown says " + saved : "the dropdown does not name the graph on this client: it is identified by its own last column") + ")");
 		function finish(band, sources) {
 			// ONE RULE FOR THE WHOLE PASS, on every way out — a read, a failure, a wake cancelling us: the graph goes back to
@@ -1618,8 +2082,14 @@ var N2D = (function () {
 			board.bandAt = band ? now : 0;
 			board.sourcesAt = sources ? now : 0;
 			board.graphsAt = now;
+			graphsEnded(match);
+			var slot = board.graphs || {}, sent = 0, keys = [], k;
+			for (k in slot.by) if (slot.by.hasOwnProperty(k)) sent++;
+			for (k in slot.failed) if (slot.failed.hasOwnProperty(k)) keys.push(k);
 			say("graphs read: band " + (band ? band.length + " columns" : "unread") +
-				", souls by source " + (sources ? sources.length + " players" : "unread"));
+				", souls by source " + (sources ? sources.length + " players" : "unread") +
+				", " + sent + " of " + GRAPH_TYPES.length + " type(s) in hand" +
+				(keys.length ? ", not read: " + keys.join(", ") : ""));
 			if (band && sources) {
 				dumpExit("finished with band " + band.length + " columns and souls by source " + sources.length + " players");
 			} else {
@@ -1635,11 +2105,19 @@ var N2D = (function () {
 			// souls by source would make are a second and a half of hovers that cannot work. Failed *pairings* still go on
 			// to the sources, because a graph that will not name its two teams can still give one player's buckets.
 			if (!band && fault === "notooltip") {
-				say("the souls by source are skipped too: the graph tooltip could not be read at all");
+				say("the other graph types are skipped too: the graph tooltip could not be read at all");
+				failGraph(match, "soulsBySource", "the graph tooltip could not be read at all");
+				graphsEnded(match);
 				finish(null, null);
 				return;
 			}
-			passSources(match, state, function (sources) { finish(band, sources); });
+			/* THE TYPES COME BEFORE THE PER-PLAYER SOURCES, and that order is the delivery contract: `soulsCollected` is
+			   published by the band pass that has just finished, `soulsBySource` is the first type this reads, and both are
+			   on the board before the twelve player picks — which now only run when a player can be named at all — cost a
+			   second. The page gets the two series it draws today first, then the rest as they land. */
+			passTypes(match, state, function () {
+				passSources(match, state, function (sources) { finish(band, sources); });
+			});
 		});
 	}
 
@@ -1683,7 +2161,7 @@ var N2D = (function () {
 		// A page show: the dumps are due again, and the 400-line cap is this show's, not the session's. A session cap would
 		// silence the diagnostic after two shows — which is the opposite of "a handful of times" — so each show gets its
 		// own room; delete `dumpedLines = 0` if a hard session cap is wanted instead.
-		dumped = { root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
+		dumped = { page: false, root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
 		dumpedLines = 0;
 		if (watchTimer) { $.CancelScheduled(watchTimer); watchTimer = null; }
 		// THE GRAPHS ARE ONE SURFACE. A wake can land in the middle of a pass — the previous match's columns are being
