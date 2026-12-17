@@ -957,16 +957,68 @@ function localAccountId(){
 		log("closed; the native page is back and the next press loads again");
 	}
 
-	if (!bind()) {
-		log("no host panels found; the post-game layout may have changed");
-		return { open: function () {}, close: function () {}, matchId: function () { return ""; } };
+	function start() {
+		if (!bind()) {
+			log("no host panels found; the post-game layout may have changed");
+			return;
+		}
+		// The instance token is a diagnostic and nothing else: the game shows this page again for the next match, and
+		// whether that is a new layout instance or the old one re-bound decides how a second click behaves. A new token
+		// per click means "start from scratch"; the same token twice means this script's state survives into a different
+		// match, which is a bug of its own.
+		log("ready, " + DESIGNS.length + " boards, ours is " + DESIGNS[0] + " (instance " + Date.now() + ")");
+		watch(PING_TRIES);
 	}
-	// The instance token is a diagnostic and nothing else: the game shows this page again for the next match, and
-	// whether that is a new layout instance or the old one re-bound decides how a second click behaves. A new token per
-	// click means "start from scratch"; the same token twice means this script's state survives into a different match,
-	// which is a bug of its own.
-	log("ready, " + DESIGNS.length + " boards, ours is " + DESIGNS[0] + " (instance " + Date.now() + ")");
-	watch(PING_TRIES);
+
+	// THE MERGED BUILD: THE PANELS ARE A FRAGMENT IN THIS PAK, AND THIS FILE MOUNTS THEM.
+	//
+	// Two shapes, one file. Standalone, this mod owns the post-game page and the page declares the five panels itself, so
+	// they are already there when this script starts. Merged, QOLLOCK owns that page and includes *this script* from the
+	// pak below it, and the panels arrive from `layout/post_game/2d_host.xml` through `BLoadLayout`.
+	//
+	// Two measured rules decide the shape of the mount, and both were paid for on 2026-12-13 and again on 2026-12-17
+	// (`docs/REPLAY_MAP_ADDON.md`, `docs/FINDINGS.md` §42):
+	//   1. `BLoadLayout` has to be called on a panel created for it — calling it on the page itself returns without
+	//      loading anything and without throwing, which is a silent no-panels-on-screen.
+	//   2. a fragment's `<scripts>` block never runs. Its `<styles>` block does, and only when the fragment includes the
+	//      sheet itself. That is why the fragment carries markup and a sheet, and the code that runs it is this file,
+	//      included statically by the page that owns it.
+	var HOST_COMPILED = "s2r://panorama/layout/post_game/2d_host.vxml_c";
+	var HOST_SOURCE = "s2r://panorama/layout/post_game/2d_host.xml";
+	var hostPanel = null, mountTries = 0, MOUNT_TRIES = 25;   // 25 x 0.2 s = five seconds, then say so and stop
+
+	function mountHost() {
+		if (find("PSOpen")) {
+			log("the panels came up from this pak (merged build)");
+			start();
+			return;
+		}
+		if (mountTries++ > MOUNT_TRIES) {
+			log("the panel host never appeared after " + MOUNT_TRIES + " tries; the post-game page stays plain");
+			return;
+		}
+		if (!ok(hostPanel)) {
+			// A host created for this purpose, `hittest="false"` so the page underneath keeps every click, and styled
+			// `.PSHost` so it is the size of the page — the panels measure their corners from it.
+			hostPanel = $.CreatePanel("Panel", root, "PS2DHost", { hittest: "false", class: "PSHost" });
+		}
+		if (ok(hostPanel)) {
+			var loaded = null;
+			try { loaded = hostPanel.BLoadLayout(HOST_COMPILED, false, false); } catch (e) { log("host load threw: " + e); }
+			if (!loaded) {
+				// A tree that carries the source name rather than the compiled one (a developer build).
+				try { loaded = hostPanel.BLoadLayout(HOST_SOURCE, false, false); } catch (e) { /* already logged once */ }
+			}
+			if (!loaded) {
+				log("could not load " + HOST_COMPILED + " — is this pak's layout missing? (" + (mountTries - 1) + ")");
+			}
+		}
+		$.Schedule(0.2, mountHost);
+	}
+
+	root = page();
+	if (find("PSOpen")) start();
+	else mountHost();
 
 	return { open: open, close: close, matchId: matchId };
 })();

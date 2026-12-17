@@ -23,6 +23,11 @@ import sys
 MOD = os.path.dirname(os.path.abspath(__file__))
 NAME = "2d_poststats"
 OUT_VPK = os.path.join(MOD, "build", "2DPOSTSTATS-built_dir.vpk")
+# The seam build: everything but the post-game page. Its job is to sit at a LOWER pak number than the mod that owns
+# that page and override the two script paths it includes, so this mod's code runs inside someone else's page while
+# still living in this mod's pak. Shipping the page here too would make this pak own the page and take the screen.
+OUT_SEAM = os.path.join(MOD, "build", "2DPOSTSTATS-seam_dir.vpk")
+SEAM_DROP = ("panorama/layout/post_game/citadel_db_page_post_game_new.xml",)
 STAGED_DIRS = ("panorama",)
 
 COMPILE = {
@@ -71,11 +76,16 @@ def sources():
     return sorted(files)
 
 
-def stage(stage_dir):
+def stage(stage_dir, drop=()):
     if os.path.isdir(stage_dir):
         shutil.rmtree(stage_dir)
     for d in STAGED_DIRS:
         shutil.copytree(os.path.join(MOD, d), os.path.join(stage_dir, d))
+    for rel in drop:
+        victim = os.path.join(stage_dir, rel)
+        if os.path.exists(victim):
+            os.remove(victim)
+            print("seam build: left out " + rel, flush=True)
     bad = [p for p in sources() if os.path.splitext(p)[1].lower() in NEEDS_DESCRIPTOR]
     if bad:
         raise SystemExit("these need a .vtex descriptor this script does not write: "
@@ -119,6 +129,7 @@ def host_matches_page():
 def main():
     csdk = cdk()
     host_matches_page()
+    seam = "--seam" in sys.argv
     stage_dir = os.path.join(csdk, "content/citadel_addons", NAME)
     out_dir = os.path.join(csdk, "game/citadel_addons", NAME)
     compiler = os.path.join(csdk, "game/bin_cs2/win64/resourcecompiler.exe")
@@ -130,10 +141,10 @@ def main():
     if "--dry-run" in sys.argv:
         for p in sources():
             print("  " + os.path.relpath(p, MOD))
-        print("would pack into %s" % os.path.relpath(OUT_VPK, MOD))
+        print("would pack into %s" % os.path.relpath(OUT_SEAM if seam else OUT_VPK, MOD))
         return 0
 
-    stage(stage_dir)
+    stage(stage_dir, SEAM_DROP if seam else ())
 
     expect = set()
     for root, _d, files in os.walk(stage_dir):
@@ -179,10 +190,11 @@ def main():
     if failed:
         raise SystemExit("compilation failed; not packing")
 
-    os.makedirs(os.path.dirname(OUT_VPK), exist_ok=True)
-    if os.path.exists(OUT_VPK):
-        os.remove(OUT_VPK)
-    r = run(["wine", packer, zpath(out_dir), zpath(OUT_VPK)], os.path.dirname(packer), prefix)
+    out_vpk = OUT_SEAM if seam else OUT_VPK
+    os.makedirs(os.path.dirname(out_vpk), exist_ok=True)
+    if os.path.exists(out_vpk):
+        os.remove(out_vpk)
+    r = run(["wine", packer, zpath(out_dir), zpath(out_vpk)], os.path.dirname(packer), prefix)
     if r.returncode != 0:
         print((r.stdout or "")[-2000:] + (r.stderr or "")[-2000:])
         raise SystemExit("packer failed")
@@ -193,7 +205,7 @@ def main():
     print("entries:")
     for e in sorted(entries):
         print("  " + e)
-    print("vpk: %s (%d bytes)" % (os.path.relpath(OUT_VPK, MOD), os.path.getsize(OUT_VPK)))
+    print("vpk: %s (%d bytes)" % (os.path.relpath(out_vpk, MOD), os.path.getsize(out_vpk)))
     return 0
 
 

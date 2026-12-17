@@ -19,16 +19,15 @@
 <root>
 	<styles>
 		<!-- Our sheet, from this pak. Its rules are all on ids the native page does not use, so loading it
-		     anywhere never changes how the game's own page looks. -->
+		     anywhere never changes how the game's own page looks.
+
+		     THIS BLOCK IS THE ONLY ONE THIS FRAGMENT MAY CARRY. A fragment loaded with `BLoadLayout` does apply its
+		     `<styles>` — but it never runs its `<scripts>` (measured 2026-12-13, docs/REPLAY_MAP_ADDON.md). So there is
+		     deliberately no `<scripts>` block here at all: the code that runs these panels is `2d_poststats.js`, and it
+		     is included by the page that owns this fragment, from a pak below it. A script list here would look
+		     authoritative and do nothing. -->
 		<include src="s2r://panorama/styles/post_game/2d_poststats.vcss" />
 	</styles>
-	<scripts>
-		<!-- THE HOST. Finds #PSOpen, opens the page in #PSPage, deletes it on close. -->
-		<include src="s2r://panorama/scripts/post_game/2d_poststats.vjs_c" />
-		<!-- THE CAPTURE. Reads the twelve rows out of the scoreboard the game has already drawn and hands
-		     them to the local helper, so the board costs no provider request. Draws nothing. -->
-		<include src="s2r://panorama/scripts/post_game/2d_native.vjs_c" />
-	</scripts>
 
 	<!-- THE MOUNT. A full-page sibling of the native page's own children, `hittest="false"` on itself so
 	     the page underneath still takes every click it took before, while the panels inside it keep theirs.
