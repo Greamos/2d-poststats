@@ -108,3 +108,18 @@ next press loads again`.
 A blank screen with `page did not answer within 9 s` is the panel not reaching the page, not the page being wrong. A
 page error now reaches this log instead of leaving a blank panel: the page writes its fault into the document title,
 which is the only channel a CEF panel gives back.
+
+## License
+
+Original code and copy in this repository — the four scripts, the stylesheet, the build script and the tools — are
+Copyright (c) 2026 Greamos, licensed under the [PolyForm Strict License 1.0.0](LICENSE). Read it, run it, learn from
+it. Publishing a copy, shipping a modified version, or using it commercially needs written permission from the
+copyright holder.
+
+That license does not reach Valve's side of this mod. Three of the shipped layout files are Valve's own pages,
+reconstructed and then overridden, so the original markup in them is Valve's — as is the font the stylesheet names
+and every `s2r://` resource it includes. Deadlock, Source 2, Valve and Panorama belong to Valve Corporation. This is
+an unofficial fan modification, not affiliated with, endorsed by, sponsored by or approved by Valve, and nothing
+here grants any right to the game's assets or trademarks.
+
+[NOTICE](NOTICE) draws those boundaries file by file.
