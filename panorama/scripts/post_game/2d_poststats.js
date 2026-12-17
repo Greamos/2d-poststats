@@ -64,7 +64,7 @@ function localAccountId(){
 	   keep their `?v=` and stay cached: a change to page.js or replay.css is still busted by those numbers in
 	   replay.html, and nothing else needs to move. What used to be prevention-for-a-repair is now prevention always,
 	   and the cost is one document request per press. */
-	var VERSION = "185";
+	var VERSION = "186";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
 	/* THE PAGE'S ONE CHANNEL BACK IS ITS TITLE, so a request has to be a title as well. Two of them, and between them they

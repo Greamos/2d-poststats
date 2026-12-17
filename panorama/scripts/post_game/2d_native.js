@@ -1159,8 +1159,13 @@ var N2D = (function () {
 			return no("shape", "only " + withColour + " of " + tip.rows.length + " rows carry a colour, so the rows are half named");
 		}
 		var sums = null, how = "";
-		if (withColour) {
-			if (!map.named) return no("colour", "no player's colour could be read from the scoreboard, so no row can be named");
+		/* NO COLOUR MAP IS NOT A BROKEN COLUMN — IT IS A CLIENT THAT DOES NOT NAME ITS ROWS. Measured on the live client
+		   2026-12-17 17:15: the scoreboard's rows are bare ("12 of 12 rows bare"), so no tooltip row can be named by
+		   colour, and this function used to DROP every column and say the text parse would answer — while never reaching
+		   the routes that need no identity at all. A two-row tooltip in the team view carries the team NAMES and the two
+		   totals (`…|#BF9A53FF:0:Hidden King:219209|#5B79E6FF:0:Archmother:185252`), which is a band without knowing who
+		   anyone is. So a missing map falls through to the pair and name routes instead of returning here. */
+		if (withColour && map.named) {
 			sums = sumByColour(tip, map);
 			if (!sums) return no("colour", "a colour on a row that names nobody on the scoreboard, or one player twice in a column");
 			how = "colours";
