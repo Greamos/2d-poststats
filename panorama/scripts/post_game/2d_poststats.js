@@ -67,6 +67,23 @@ function localAccountId(){
 	var VERSION = "182";
 	var WAIT_MS = 9000;    // a CEF request unfinished by now is not coming; say so instead of showing a blank screen
 	var CLOSE_TITLE = "2DPS:CLOSE";
+	/* THE PAGE'S ONE CHANNEL BACK IS ITS TITLE, so a request has to be a title as well. Two of them, and between them they
+	   are the whole of what a page can be missing:
+
+	     `2DPS:WANT:BOARD <id>`  "I opened with a match id and no usable &g= — the pak had not read the board yet"
+	     `2DPS:WANT:BAND  <id>`  "I have the board; the band was not in the URL and I am still up"
+
+	   WHY A REQUEST IS NEEDED AT ALL. The URL is built once, when the panel opens, and the panels it should carry are read
+	   afterwards: on the Career path the panel opens on a late match id (00:59:26, the first real press) and the scoreboard
+	   only becomes readable a second later (00:59:27), with the graphs pass a second after that. So the URL the page holds
+	   can be missing either, and the page knows which. It is the only thing that can say so, and its title is the only word
+	   it has. Both requests are answered by ONE re-open when there is something to carry — never two reloads for one press;
+	   see the delivery block below. */
+	var WANT_BOARD = "2DPS:WANT:BOARD";
+	var WANT_BAND = "2DPS:WANT:BAND";
+	var DELIVERY_POLL = 0.25;  // seconds between looks at the shared board while a request is armed
+	var DELIVERY_TRIES = 80;   // 20 s: longer than a graphs pass takes, shorter than anyone waits for a board
+	var GRAPH_WAIT_MS = 6000;  // how long a board delivery waits for the graphs pass, so one reload carries both
 	// WHICH BOARD AN AUTOMATIC OPEN LANDS ON. Three paths reopen without a press: the id arriving late (watch), the
 	// engine naming a different match (onNamed), and the repair after the page reports the wrong match (noteShown).
 	// They all open OURS. They used to pass `st.src` — the board last pressed — so one press on Sage's button made
@@ -90,7 +107,14 @@ function localAccountId(){
 	// document, never in a loop. See noteShown().
 	// `auto` is the same one-shot idea for the page's own failure card: a throttled page is opened on once, and that
 	// is the end of it for this page lifetime. See failureCard().
-	var st = { url: "", id: "", src: 0, open: false, timer: null, fixed: {}, auto: false };
+	// `boardInUrl` / `bandInUrl` are the match whose URL already carried that, so a request for it is answered with "you
+	// have it" instead of a reload that changes nothing.
+	// `delivered` is ONE re-open per match, ever, across both kinds: a delivery that fails must not become a loop, two
+	// kinds of request must not become two reloads, and a page that asks again after it was answered must be told so.
+	// `watch` is the match a delivery watch is already running for, and `watchKind` what asked for it (for the log line),
+	// so a page that says the same thing twice does not stack two watches.
+	var st = { url: "", id: "", src: 0, open: false, timer: null, fixed: {}, auto: false,
+		boardInUrl: "", bandInUrl: "", delivered: {}, watch: "", watchKind: "" };
 	var ping = { seq: 0, match: "" };
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
@@ -138,18 +162,45 @@ function localAccountId(){
 	//
 	// `2d_native.js` walks the post-game panels and leaves the result in `$.PS2DBoard` — the one thing Panorama lets two
 	// scripts in one layout share (FINDINGS §20). This packs it for the URL, because the URL is the only channel the
-	// page has: ~1 KB a match against the 2.8 KB of the pak's own JSON, since a row is eleven numbers and a name and no
-	// key is repeated 12 times. The page decodes it into the document shape it already draws, so the board, the table,
-	// the player tab and the versus tab read the game's own numbers immediately and the box's parse replaces them when
-	// it lands.
+	// page has: ~1.3 KB a match with the band and the souls by source in it (~700 characters without them) against the
+	// 2.8 KB of the pak's own JSON, since a row is eleven numbers and a name and no key is repeated 12 times. The page
+	// decodes it into the document shape it already draws, so the board, the table, the player tab and the versus tab
+	// read the game's own numbers immediately and the box's parse replaces them when it lands.
 	//
 	// WHY NOT A SEPARATE MESSAGE. A CEF panel gives the host exactly one channel back (the title) and no channel in.
 	// `SetURL` is the in-channel, so the payload that has to reach the page travels in it; a nonce, a match and a
 	// capture are all just query, and the page reads `?v`, `?m`, `?you`, `?t` and now `?g` by the same rule.
 	//
-	// The name is the only free text, so it is percent-encoded and `~` is escaped by hand: `encodeURIComponent` leaves
-	// `~` alone, and `~` is the field separator here.
-	function boardParam(id) {
+	// WHAT v1 WAS, KEPT HERE SO THE DIFF IS LEGIBLE. Version 1 emitted
+	//     ["1", match_id, duration_s, winning_team, score0, score1, at, rows.join(";")].join("~")
+	// with each row's eleven numbers and its name joined by "," — eight fields, no band, no souls by source, and no length.
+	// Two things were wrong with it. The smaller one is that it could not say how long it was, so a URL truncated by the
+	// channel looked exactly like a complete one that happened to be short. The larger one is the separators: "," and ";"
+	// are NOT unreserved in a URI, so `encodeURIComponent` spells every one of them as three characters (%2C, %3B). In the
+	// measured twelve-row capture that was 583 characters raw becoming 867 in the URL — 284 characters of punctuation, a
+	// third of the whole thing, spent on separators the page could have spelled in one byte each.
+	//
+	// WHY THE SEPARATORS ARE UNRESERVED, AND THE NUMBER THAT PROVES IT. Version 2 joins fields with "~", items inside a
+	// field with "." and rows with "!" — all three are unreserved, so `encodeURIComponent` leaves them exactly as they are
+	// and the commas that v1 spent a third of its 867 characters on do not exist at all: no comma is emitted anywhere,
+	// because a row is now "slot.account.hero.…" rather than "slot,account,hero,…". Measured by
+	// `tools/payload_roundtrip.js` over one twelve-row board under both shapes: those rows cost v1 679 raw characters and
+	// 965 in the URL, and v2 685 raw and 685 in the URL — 280 fewer, with the 286 characters v1 spent on escaping down to
+	// none. The band and the souls by source then ride along in that same payload, 1344 raw and 1344 in the URL, because
+	// they are digits and dots and nothing else. (The 583/867 above is the real twelve-row capture; this is the same
+	// board under both shapes, which is the only comparison where the separators are the only thing that changed.)
+	//
+	// THE NAME IS THE ONE FREE TEXT, so it is percent-encoded and then "~", "!" and "." are escaped by hand (%7E, %21,
+	// %2E): `encodeURIComponent` leaves all three alone, and all three separate something here.
+	//
+	// WHAT v3 ADDED, AND WHY THE VERSION MOVED. The souls-by-source panel names its rows ("Troopers", "Kill Assists", …)
+	// and the names are not the same set for two players in one match — Urn, Trophy Collector and Cultist Sacrifice appear
+	// only for the hero who has them — so the numbers alone could never be labelled. Version 3 carries one dictionary of
+	// names for the match, `sourcesHead`, dotted and escaped like any other free text, and aligns every player's numbers to
+	// it: element `i` of a `sources` entry is `sourcesHead`'s name `i` or EMPTY, and empty means that player has no such
+	// bucket. That is a contract change — a decoder written against v2 would read `sourcesHead` as the length — so the
+	// version is the literal "3" and a v2 decoder rejects the payload instead of mis-reading it.
+	function boardPayload(id) {
 		var board = null;
 		try { board = $.PS2DBoard || null; } catch (e) { board = null; }
 		if (!board || !board.doc || !id || String(board.id) !== String(id)) return "";
@@ -165,29 +216,146 @@ function localAccountId(){
 			var team = num(p.team) === 1 ? 1 : 0;
 			var slot = team * 6 + seen[team]++;
 			if (slot > 11) continue;
-			var name = p.personaname
-				? encodeURIComponent(String(p.personaname)).replace(/~/g, "%7E")
-				: "";
+			var name = "";
+			if (p.personaname) {
+				name = encodeURIComponent(String(p.personaname));
+				// `%` is already %25 by now, so these three cannot be double-encoded.
+				name = name.replace(/~/g, "%7E").replace(/!/g, "%21").replace(/\./g, "%2E");
+			}
+			// v1 joined these with ","; v2 joins them with "." — eleven numbers and the name, in v1's order.
 			rows.push([
 				slot, num(p.account_id), num(p.hero_id), num(p.net_worth), num(p.kills),
 				num(p.deaths), num(p.assists), num(p.player_damage), num(p.objective_damage),
 				num(p.player_healing), num(p.mvp_rank), name
-			].join(","));
+			].join("."));
 		}
 		var score = mi.team_score || [];
-		var payload = [
-			"1", num(mi.match_id || id), num(mi.duration_s),
+		var names = bucketNames(board.sources);
+		// THE TWELVE FIELDS, IN THIS ORDER, AND THE PAGE MAY RELY ON IT:
+		//   version, match_id, duration_s, winning_team, score0, score1, at, rows, band, sources, sourcesHead, len.
+		// `""` is a legal value for score0/score1 (the record carried no team_score), for rows (nothing readable), for
+		// band (not read), for sources (not read) and for sourcesHead (the panel gave no bucket names) — it means "no
+		// data", never zero.
+		var fields = [
+			"3",
+			num(mi.match_id || id),
+			num(mi.duration_s),
 			(mi.winning_team === null || mi.winning_team === undefined) ? "-1" : num(mi.winning_team),
 			score.length === 2 ? num(score[0]) : "",
 			score.length === 2 ? num(score[1]) : "",
-			num(board.at), rows.join(";")
-		].join("~");
-		return "&g=" + encodeURIComponent(payload);
+			num(board.at),
+			rows.join("!"),
+			bandField(board.band),
+			sourcesField(board.sources, names),
+			sourcesHeadField(names)
+		];
+		var payload = fields.join("~");
+		// THE LENGTH IS THE LAST FIELD AND IT COUNTS ITSELF, so that the page's check is the plain
+		// `payload.length === len` — a URL truncated anywhere is one character short of what the payload claims and the
+		// page can say so instead of drawing half a match. It cannot be computed in one pass, because its own digits are
+		// part of the number it reports; three passes settle it, since one to four digits cannot move it twice.
+		var len = "";
+		for (var pass = 0; pass < 3; pass++) {
+			var next = String(payload.length + 1 + len.length);
+			if (next === len) break;
+			len = next;
+		}
+		return payload + "~" + len;
 	}
 
 	function num(value) {
 		var n = Number(value);
 		return isFinite(n) ? Math.round(n) : 0;
+	}
+
+	// THE BAND: the team-0 soul lead at each stock graph column, in column order, signed (negative: team 1 leads). Read by
+	// `2d_native.js` from the souls graph; EMPTY when nothing could be read, which is not the same as a level game. The
+	// number of columns is the client's business — 40 on a current one — so nothing here assumes a count, and a single
+	// unreadable entry voids the field rather than shifting every column after it.
+	function bandField(band) {
+		if (!band || !band.length) return "";
+		var out = [];
+		for (var i = 0; i < band.length; i++) {
+			var n = Number(band[i]);
+			if (!isFinite(n)) return "";
+			out.push(String(Math.round(n)));
+		}
+		return out.join(".");
+	}
+
+	// THE BUCKET NAMES, ONCE FOR THE MATCH. The souls-by-source panel's rows are (name, value, percent) triples, and the
+	// names are not the same set for every player — "Urn", "Trophy Collector" and "Cultist Sacrifice" appear only for the
+	// hero who has them, and the sets differ match to match — so a per-match dictionary is the only honest way to carry
+	// them: one list of names, first-seen order, and every player's numbers aligned to it. The page labels a row by looking
+	// up its position here; a player who does not have a bucket gets an EMPTY element in that position (see sourcesField),
+	// which is the only marker the format needs and invents no number.
+	function bucketNames(sources) {
+		var out = [], seen = {}, i, r;
+		if (!sources || !sources.length) return out;
+		for (i = 0; i < sources.length; i++) {
+			var rows = (sources[i] || {}).rows || [];
+			for (r = 0; r < rows.length; r++) {
+				var name = String(rows[r] && rows[r].name !== undefined && rows[r].name !== null ? rows[r].name : "");
+				if (!name || seen[name]) continue;
+				seen[name] = 1;
+				out.push(name);
+			}
+		}
+		return out;
+	}
+
+	// A bucket name is free text, so it is escaped exactly like a player's name: percent-encoded, then the three
+	// separators by hand. "Kill Assists" travels as "Kill%20Assists", and a name containing "~" "!" or "." cannot break
+	// the field it sits in.
+	function nameField(name) {
+		var text = encodeURIComponent(String(name === undefined || name === null ? "" : name));
+		return text.replace(/~/g, "%7E").replace(/!/g, "%21").replace(/\./g, "%2E");
+	}
+
+	function sourcesHeadField(names) {
+		if (!names || !names.length) return "";
+		var out = [];
+		for (var i = 0; i < names.length; i++) out.push(nameField(names[i]));
+		return out.join(".");
+	}
+
+	// THE SOULS BY SOURCE: one entry per player, "slot.b.b.b…", one element per bucket in `names` order — so position 1
+	// after the slot is always the same source for every player, and a bucket this player does not have is an EMPTY
+	// element (".5..7"), which is "no data" as everywhere else and never a zero. An entry whose slot or numbers did not
+	// survive is left out entirely: each entry names its own slot, so a missing player costs that player, not the field.
+	// A board from before the names existed (only `buckets`, no `rows`) still encodes positionally, which is what v2 did.
+	function sourcesField(sources, names) {
+		if (!sources || !sources.length) return "";
+		var out = [], i, b;
+		for (i = 0; i < sources.length; i++) {
+			var one = sources[i] || {}, rows = one.rows || [], buckets = one.buckets || [], parts = [];
+			if (!rows.length && !buckets.length) continue;
+			if (!rows.length) {
+				// no names to align to: the old positional encoding, unchanged
+				var positional = [String(Math.round(Number(one.slot))), false];
+				for (b = 0; b < buckets.length; b++) {
+					var pv = Number(buckets[b]);
+					if (!isFinite(pv)) { positional[1] = true; break; }
+					positional.push(String(Math.round(pv)));
+				}
+				if (!positional[1]) out.push(positional.join("."));
+				continue;
+			}
+			parts.push(String(Math.round(Number(one.slot))));
+			var bad = false;
+			for (b = 0; b < names.length; b++) {
+				var value = null;
+				for (var r = 0; r < rows.length; r++) {
+					if (String(rows[r].name || "") === names[b]) { value = Number(rows[r].value); break; }
+				}
+				if (value === null) { parts.push(""); continue; }   // this player has no such bucket: an empty element
+				if (!isFinite(value)) { bad = true; break; }
+				parts.push(String(Math.round(value)));
+			}
+			if (bad) continue;
+			out.push(parts.join("."));
+		}
+		return out.join("!");
 	}
 
 	// WHICH TILE WAS PRESSED, when this page cannot name the match.	//
@@ -367,6 +535,160 @@ function localAccountId(){
 		open(AUTO_SRC, true);   // the repair: a URL CEF has never seen, on our board — a repair runs without a press
 	}
 
+	// THE BOARD AND THE BAND THE FIRST URL COULD NOT CARRY, delivered on request.
+	//
+	// WHY THIS IS NOT noteShown(). That function is the *wrong-match* repair: it compares the match the page says it drew
+	// with the one that was asked for, and reopens once when they disagree. Here nothing disagrees — the document is the
+	// right match and is simply older than the panels. What this reuses is the *path* that repair uses, `open(AUTO_SRC,
+	// true)`, deliberately rather than conveniently: this file already records that `SetURL` on a panel that holds a
+	// document is not guaranteed to navigate ("the same URL is certainly a no-op, and a hidden or half-torn one can be as
+	// well"), which is why every open starts from a new panel. A second `SetURL` from the title handler would be exactly
+	// the unreliable thing, and it would also skip the fresh `&n` (the only thing that makes CEF treat the document as
+	// new), the wait card and its timeout, and the `st.url`/`st.id` bookkeeping that keeps the next press a toggle.
+	//
+	// TWO THINGS A PAGE CAN BE MISSING, ONE RELOAD. The board path is the Career tile: the panel opens on a late match id
+	// (00:59:26 in the first real press) and the scoreboard only becomes readable a second later (00:59:27), so the URL
+	// that was built could carry neither. The band is being read for another second after that. Two asks answered by two
+	// reloads would be the page blinking twice for one press, so there is ONE delivery per match, served by one watch: it
+	// waits until the board is in hand, and — when the board is the thing missing — until the graphs pass reports that it
+	// is over, so the single reload carries the band too. If the pass never reports, the watch stops waiting after
+	// GRAPH_WAIT_MS and delivers the board alone rather than leaving the reader on an empty board for ever. Whichever ask
+	// arrives second finds the match in `st.delivered` and says nothing.
+	function boardId() {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { return ""; }
+		return board && board.id ? String(board.id) : "";
+	}
+
+	// Has the graphs pass reported that it is over for this match? `2d_native.js` stamps `graphsAt` on every way out of
+	// the pass, including the ones that read nothing, so this distinguishes "still reading" from "read nothing" — which is
+	// what lets the delivery wait for a band without waiting for ever.
+	function graphsSettled(match) {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { return true; }
+		if (!board || String(board.id) !== String(match)) return true;   // not this match's board: nothing to wait for
+		var at = Number(board.graphsAt);
+		return isFinite(at) && at > 0;
+	}
+
+	// What a URL built right now would carry, and whether that is new against the URL this host last served.
+	function deliveryFor(match) {
+		var payload = boardPayload(match);
+		if (!payload) return null;
+		var fields = payload.split("~");
+		return {
+			payload: payload,
+			count: payload.length,
+			board: fields[7] || "",
+			band: fields[8] || "",
+			// "the payload now HAS it, and the URL the page is holding did not" — both halves, because a field that is
+			// still empty is not something to reload for. Getting this wrong is how a page gets reloaded to be told
+			// what it already knew.
+			freshBoard: !!fields[7] && String(st.boardInUrl) !== String(match),
+			freshBand: !!fields[8] && String(st.bandInUrl) !== String(match)
+		};
+	}
+
+	// Deliver when the reload would carry something the page has not got, and — if the board is what is missing — when the
+	// graphs have finished or the wait for them is up.
+	function deliveryReady(match, since) {
+		var now = deliveryFor(match);
+		if (!now) return false;                                  // no board in hand: a reload would carry nothing
+		if (!now.freshBoard && !now.freshBand) return false;     // the page already has all of it
+		if (now.freshBoard && !graphsSettled(match) && (Date.now() - since) < GRAPH_WAIT_MS) return false;
+		return true;
+	}
+
+	function deliverNow(match, kind) {
+		if (st.delivered[match]) return false;
+		var now = deliveryFor(match);
+		if (!now || (!now.freshBoard && !now.freshBand)) return false;
+		if (!st.open || st.id !== match || st.src !== 0 || !ok(ui.page)) {
+			log("the " + kind + " for match " + match + " has nowhere to go: the page moved on");
+			return false;
+		}
+		st.delivered[match] = 1;
+		log("delivering match " + match + " on the page's " + kind + " request: " +
+			(now.freshBoard ? "the board (" + now.count + " chars)" : "no new board") + ", " +
+			(now.freshBand ? (now.band ? now.band.split(".").length + " band columns" : "no band") : "no new band") +
+			"; reopening once");
+		open(AUTO_SRC, true, false, match);
+		return true;
+	}
+
+	// The pass runs in Panorama in its own time, so the answer to a request is a look every quarter second: the two scripts
+	// share a global and nothing else. Bounded, and it gives up quietly.
+	function watchDelivery(match, kind, since, tries) {
+		if (st.watch !== match) return;
+		if (!st.open || st.id !== match || st.src !== 0) {
+			st.watch = "";
+			log("the " + kind + " watch for match " + match + " ended: the page moved on");
+			return;
+		}
+		if (deliveryReady(match, since)) {
+			st.watch = "";
+			if (!deliverNow(match, kind)) log("the " + kind + " for match " + match + " could not be delivered");
+			return;
+		}
+		// Nothing new will ever arrive: the page already has everything, and the graphs are done saying so.
+		var now = deliveryFor(match);
+		if (now && graphsSettled(match) && !now.freshBoard && !now.freshBand) {
+			st.watch = "";
+			log("match " + match + ": the URL already carried everything the board has; not reopening");
+			return;
+		}
+		if (tries <= 0) {
+			st.watch = "";
+			log("the " + kind + " for match " + match + " never arrived; the page keeps the URL it has");
+			return;
+		}
+		$.Schedule(DELIVERY_POLL, function () { watchDelivery(match, kind, since, tries - 1); });
+	}
+
+	// `2DPS:WANT:BOARD <id>` and `2DPS:WANT:BAND <id>` from the page's title. Ignored when it names another match (a page
+	// of an older document talking to a host that has moved on), when no page of ours is open on that match, when the URL
+	// it was given already carried what it is asking for, and after one delivery — those are what keep this from being a
+	// loop.
+	function askBoard(text) { ask("board", text); }
+	function askBand(text) { ask("band", text); }
+
+	function ask(kind, text) {
+		var match = String(text === undefined || text === null ? "" : text).replace(/[^0-9]/g, "");
+		if (!/^\d{6,20}$/.test(match)) {
+			log("a " + kind + " request came without a match id; ignoring it (" + String(text || "").trim() + ")");
+			return;
+		}
+		var served = st.id || boardId();
+		if (served !== match) {
+			log("a " + kind + " request for match " + match + " but " + (served || "no match") + " is the one served; ignoring it");
+			return;
+		}
+		if (!st.open || st.src !== 0 || !ok(ui.page)) {
+			log("a " + kind + " request for match " + match + " while no page of ours is open on it; ignoring it");
+			return;
+		}
+		if (st.delivered[match]) {
+			log("match " + match + ": one delivery is already spent; not reopening again");
+			return;
+		}
+		if (kind === "board" && st.boardInUrl === match) {
+			log("match " + match + ": the URL already carried the board, so there is nothing to send");
+			return;
+		}
+		if (kind === "band" && st.bandInUrl === match) {
+			log("match " + match + ": the URL already carried the band, so there is nothing to send");
+			return;
+		}
+		if (st.watch === match) {
+			log("match " + match + ": a delivery watch is already running for the " + st.watchKind + "; not starting a second");
+			return;
+		}
+		st.watch = match;
+		st.watchKind = kind;
+		log("the page asked for the " + kind + " of match " + match + "; delivering once when there is something to carry");
+		watchDelivery(match, kind, Date.now(), DELIVERY_TRIES);
+	}
+
 	function setWaiting(on) {
 		if (!ok(ui.wait)) return;
 		if (on) ui.wait.AddClass("PSWaiting");
@@ -403,6 +725,10 @@ function localAccountId(){
 				log("the page noted " + said.slice(9));
 				return;
 			}
+			// THE PAGE ASKING FOR THE BAND ITS URL DID NOT CARRY. Checked before the match title because both start with
+			// `2DPS:` and a request is the narrower pattern; see WANT_BAND above and askBand() below.
+			if (said.indexOf(WANT_BOARD) === 0) { askBoard(said.slice(WANT_BOARD.length)); return; }
+			if (said.indexOf(WANT_BAND) === 0) { askBand(said.slice(WANT_BAND.length)); return; }
 			var shown = /^2DPS:MATCH (\d{6,20})/.exec(said);
 			if (shown) noteShown(shown[1]);
 		});
@@ -433,10 +759,13 @@ function localAccountId(){
 	// `manual` says a person pressed one of our two buttons, which is not a press on a Career tile: a spot left over from
 	// an earlier tile must not ride that open, because the reader asked for a board and not for a match they clicked a
 	// moment ago. Only the automatic paths — a late id, the engine naming a match, the repair — may carry a spot.
-	function open(src, force, manual) {
+	// `forId` is the match a caller already knows, for the one path that must not re-derive it: the band delivery answers
+	// a page that named its own match, and `matchId()` on a throttled page can return "" — which would rebuild the URL
+	// without `&m=` and without `&g=` and navigate the map to nothing.
+	function open(src, force, manual, forId) {
 		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
-		var id = matchId();
+		var id = String(forId || "") || matchId();
 		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
 		// little while before requesting more"), and when it does, #MatchID stays empty and the scoreboard is a retry
 		// card. The map never needed the rest of the page — only a number — so the panel opens anyway and the page
@@ -494,12 +823,28 @@ function localAccountId(){
 		var carry = (!manual && !id) ? sharedSpot() : "";
 		// Consumed: one press carries one open. Cleared on the shared global so a later open cannot reuse it.
 		try { $.DPSPressedSpot = ""; } catch (e) { /* no shared scope */ }
-		var url = DESIGNS[which] + "?v=" + VERSION + (id ? "&m=" + encodeURIComponent(id) : "") +
+		var g = (which === 0 && id) ? boardPayload(id) : "";
+		// ONE LINE WHEN THE URL GOES OUT WITHOUT THE BOARD, because that is the state the second real session kept landing
+		// in and nothing said so: the reader had not woken for the match yet, so the URL carried nothing the game could
+		// have drawn. The page asks for what it is missing (`2DPS:WANT:BOARD`) and the delivery answers it once the reader
+		// wakes — press, empty URL, ask, wake, one reopen with the board.
+		if (which === 0 && id && !g) log("the board is not in hand yet; this URL carries no board");
+		// What this URL carried, remembered per match, because that is the answer to a page that asks for one: a page whose
+		// document already had it has nothing to wait for, and a delivery must not be spent on it. Fields 8 and 9 of the
+		// payload are the rows and the band (see PAYLOAD_V2.md).
+		st.boardInUrl = (g && g.split("~")[7]) ? String(id) : "";
+		st.bandInUrl = (g && g.split("~")[8]) ? String(id) : "";
+		var url = DESIGNS[which] + "?v=" + VERSION +
+			// `&k=1` SAYS A PAK OPENED THIS PANEL, on our board only. The page uses it to let the game answer before it
+			// asks the box: the board is read a second or two after the press, so without this the first load spends a
+			// start and a parse on a match whose twelve rows the game is about to hand over anyway. Sage's page reads
+			// `?m` and nothing else, so his URL does not carry it.
+			(which === 0 ? "&k=1" : "") + (id ? "&m=" + encodeURIComponent(id) : "") +
 			(you ? "&you=" + encodeURIComponent(you) : "") +
 			(carry ? "&t=" + encodeURIComponent(carry) : "") +
 			// the game's own scoreboard, on our board only: Sage's page reads `?m` and nothing else, and a query it
 			// does not use is a longer URL for nobody's benefit
-			(which === 0 && id ? boardParam(id) : "");
+			(g ? "&g=" + encodeURIComponent(g) : "");
 		/* EVERY OPEN IS A DOCUMENT CEF HAS NEVER SEEN. See VERSION above: the sequence number is what makes the panel
 		   fetch the page rather than show the copy it kept for ten minutes. `force` used to be the only path here (the
 		   repair after the page reported the wrong match); it is now the ordinary one, and the repair keeps its own
@@ -508,6 +853,13 @@ function localAccountId(){
 		url = url + "&n=" + nonce.seq + (force ? "&r=1" : "");
 		st.url = url;
 		st.id = id;
+		/* HOW LONG, IN ONE LINE, ON EVERY PRESS. The `&n` above is a short counter; this is the only place the real length of
+		   the thing `SetURL` is handed is known. It is logged because nobody has yet measured a URL above 867 characters
+		   and the title channel that carries whole documents is capped at about 4 KiB per message (docs/PITFALLS.md), so
+		   the query channel may well be capped too — and if a cap ever truncates this URL, the payload says how long it
+		   was supposed to be, which is what makes a truncation visible instead of a short board. Measure the ceiling from
+		   these two numbers on the first press, before the band and the souls by source make the payload larger. */
+		log("g " + g.length + " chars, url " + url.length + " chars");
 		st.src = which;
 		st.open = true;
 		setWaiting(true);

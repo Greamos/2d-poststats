@@ -1,0 +1,143 @@
+{
+ "_about": "match_info reduced to what the &g= payload reads, from https://2d-poststats.fly.dev/match/155574694/metadata.json (fetched 2026-12-21). Fields the provider did not carry for this match are absent, not zeroed: player_damage, objective_damage, player_healing and personaname are all missing, and team_score is [] (an empty list, not a 0-0).",
+ "match_info": {
+  "match_id": 155574694,
+  "duration_s": 3074,
+  "winning_team": 0,
+  "team_score": [],
+  "players": [
+   {
+    "player_slot": 10,
+    "team": 1,
+    "account_id": 302747582,
+    "hero_id": 66,
+    "net_worth": 71935,
+    "kills": 9,
+    "deaths": 4,
+    "assists": 12,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 9,
+    "team": 1,
+    "account_id": 146330130,
+    "hero_id": 69,
+    "net_worth": 58882,
+    "kills": 4,
+    "deaths": 9,
+    "assists": 7,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 5,
+    "team": 0,
+    "account_id": 104707485,
+    "hero_id": 6,
+    "net_worth": 64813,
+    "kills": 5,
+    "deaths": 17,
+    "assists": 14,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 8,
+    "team": 1,
+    "account_id": 417558716,
+    "hero_id": 16,
+    "net_worth": 55494,
+    "kills": 1,
+    "deaths": 14,
+    "assists": 11,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 6,
+    "team": 0,
+    "account_id": 216816033,
+    "hero_id": 65,
+    "net_worth": 61483,
+    "kills": 5,
+    "deaths": 10,
+    "assists": 16,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 11,
+    "team": 1,
+    "account_id": 120471134,
+    "hero_id": 13,
+    "net_worth": 56129,
+    "kills": 11,
+    "deaths": 8,
+    "assists": 12,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 12,
+    "team": 1,
+    "account_id": 411395550,
+    "hero_id": 76,
+    "net_worth": 55284,
+    "kills": 10,
+    "deaths": 13,
+    "assists": 18,
+    "mvp_rank": 3
+   },
+   {
+    "player_slot": 2,
+    "team": 0,
+    "account_id": 1213616239,
+    "hero_id": 60,
+    "net_worth": 74652,
+    "kills": 11,
+    "deaths": 2,
+    "assists": 14,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 1,
+    "team": 0,
+    "account_id": 1020195225,
+    "hero_id": 2,
+    "net_worth": 65242,
+    "kills": 10,
+    "deaths": 6,
+    "assists": 15,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 3,
+    "team": 0,
+    "account_id": 85744486,
+    "hero_id": 35,
+    "net_worth": 65914,
+    "kills": 9,
+    "deaths": 2,
+    "assists": 31,
+    "mvp_rank": 1
+   },
+   {
+    "player_slot": 7,
+    "team": 1,
+    "account_id": 1117049302,
+    "hero_id": 19,
+    "net_worth": 56553,
+    "kills": 7,
+    "deaths": 10,
+    "assists": 6,
+    "mvp_rank": null
+   },
+   {
+    "player_slot": 4,
+    "team": 0,
+    "account_id": 1651409708,
+    "hero_id": 64,
+    "net_worth": 80511,
+    "kills": 18,
+    "deaths": 5,
+    "assists": 10,
+    "mvp_rank": 2
+   }
+  ]
+ }
+}

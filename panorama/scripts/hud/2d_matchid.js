@@ -21,11 +21,23 @@
 	// Ten seconds is still three looks a minute, and the id it is waiting for cannot appear in between without a map
 	// load, which rebuilds this layout anyway.
 	var POLL_IDLE = 10.0;
+	// AND ONCE THE ID IS RECORDED, THE ONLY NEWS LEFT IS THE NEXT MATCH. A match lasts twenty minutes or more, so
+	// ten seconds late is still early for the one that follows, and this is the difference between 1 800 looks an
+	// hour and 360. The two-second cadence stays only while nothing has been recorded yet, which is the one window
+	// where the id can arrive and matter.
+	var POLL_SET = 10.0;
 	var found = null;        // the label panel, once found: a search per tick was the cost
 	var last = "";           // the last id told to the companion, so one match is one announcement
 	var ping = null;
 	var seq = 0;
 	var saidIdle = false;
+	// DIAGNOSTIC, ONE LINE, THEN OFF. `#ClientServerDebugStats` is read in two ways below — `$.Localize("{s:match_id}")`
+	// and the "MATCH: <id>" text — and neither has ever been seen from outside. This prints both once, at the first look
+	// that finds the label WITH something in it: at layout load the label exists and is empty, so dumping the first find
+	// would answer nothing. Set DUMP to false (or delete this line and dumpLabel) once the label is known.
+	var DUMP = true;                 // diagnostic: remove or set false once the shape is known
+	var dumped = false;              // one dump per layout
+	var saidEmpty = false;
 
 	function say(text) {
 		try { $.Msg("[2DPS-HUD] " + text); } catch (e) { /* no console */ }
@@ -92,8 +104,33 @@
 		}
 	}
 
+	// `dump: label text "<text>" localize "<$.Localize(\"{s:match_id}\", l)>"` — the two readings side by side, so the next
+	// session knows which one carries the id (and whether the other is empty, or the token).
+	function dumpLabel(l) {
+		if (!DUMP || dumped) return;
+		dumped = true;
+		try {
+			var text = "<notext>", localize = "<threw>";
+			try { text = String(l.text === undefined || l.text === null ? "" : l.text); } catch (e) { text = "<notext>"; }
+			try { localize = String($.Localize("{s:match_id}", l) || ""); } catch (e) { localize = "<threw " + e + ">"; }
+			say('dump: label text "' + text + '" localize "' + localize + '"');
+		} catch (e) {
+			say("dump: failed: " + e);
+		}
+	}
+
 	function tick() {
 		var l = label();
+		if (l && !dumped) {
+			var seen = "", token = "";
+			try { seen = String(l.text === undefined || l.text === null ? "" : l.text); } catch (e) { seen = ""; }
+			try { token = String($.Localize("{s:match_id}", l) || ""); } catch (e) { token = ""; }
+			if (seen || token) dumpLabel(l);
+			else if (!saidEmpty) {
+				saidEmpty = true;
+				say("dump: the label is there and empty; the dump waits for its text");
+			}
+		}
 		var id = l ? matchId() : "";
 		if (id && id !== last) {
 			last = id;
@@ -103,7 +140,7 @@
 			saidIdle = true;
 			say("no #ClientServerDebugStats on this layout; looking every " + POLL_IDLE + " s");
 		}
-		$.Schedule(l ? POLL : POLL_IDLE, tick);
+		$.Schedule(id ? POLL_SET : (l ? POLL : POLL_IDLE), tick);
 	}
 
 	$.Schedule(1.0, tick);

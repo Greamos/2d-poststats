@@ -13,10 +13,13 @@
 // holder, or one would read the other's label and each would fight over what it says.
 //
 // WHAT IT DELIVERS, AND WHAT IT DOES NOT. The board: twelve rows, hero, souls, K/D/A, player damage, objective damage,
-// healing, MVP, the account id behind each name, both teams' totals and the result. Not the band: the graph's columns
-// are only visible one hover at a time, so the per-time series is not in this document and `_capture.note` says so
-// rather than letting a reader assume a missing band means a lost one. `tools/capture_from_log.py` already rebuilds
-// those columns from the board's own log lines, and the helper serves whichever document it has.
+// healing, MVP, the account id behind each name, both teams' totals and the result. The band — the team-0 soul lead at
+// each stock graph column — is NOT in this document, and it is not a lost series either: `timeline` is empty because the
+// document shape is the one `tools/capture_from_log.py` writes. It is read, but it is delivered beside the document
+// rather than inside it, as `$.PS2DBoard.band` and `$.PS2DBoard.sources` (see "THE BAND AND THE SOULS BY SOURCE" below),
+// because it is read in a second pass *after* the board: a graph column carries no value, so each one has to be hovered
+// and its tooltip read, one frame per column. The URL builder in `2d_poststats.js` reads whatever that pass has finished
+// with by the time the button is pressed, and writes nothing at all when it has finished with nothing.
 //
 // THE TRANSFER. The board becomes a shared global (`$.PS2DBoard`), which `2d_poststats.js` reads while it builds the
 // panel URL and packs into that URL's query — the panel is created by this same script, so the board and the URL are
@@ -30,6 +33,9 @@ var N2D = (function () {
 	var TAG = "[2NATIVE]";
 	var POLL_S = 1.5;   // the page fills asynchronously; a walk per frame would walk the screen every frame
 	var TRIES = 40;     // about a minute of looking, which is longer than the native page takes to settle
+	var IDLE_S = 1.0;      // how often the page's own visibility is read while this mod is idle
+	var IDLE_HIDDEN_S = 3.0;   // and while it is hidden: in a match the page is not up, and this is the whole cost
+	var IDLE_WAKE_MS = 5000;   // the slowest a page that is up with nothing in hand is re-armed on its own
 
 	// The seven stats a row publishes, and the token each one is read from. `heal` is healing *and* barrier in the
 	// stock figure, which is why the split below is read too: the page wants the two apart.
@@ -58,9 +64,19 @@ var N2D = (function () {
 		return out.join("|");
 	})();
 
-	var sent = {};        // signature -> 1: a board is sent once, not once per poll
+	var sent = {};        // signature -> 1: a board is sent once per match, not once per poll
 	var named = "";       // the engine's own word for which match this is, for the log line
 	var watchTimer = null;
+	// THE PAGE IS RE-USED BETWEEN MATCHES, so this script body runs ONCE per session and everything below has to be able
+	// to arm again by itself. The first real session proved what happens otherwise (2026-12-17): the layout loaded before
+	// match 155574694, the reader worked for it, and the next match — ended at 01:38:51, pressed at 01:39:18 — produced
+	// not one line from this file, because nothing re-ran the arm. So: two engine events and a page-visibility look call
+	// wake(), which cancels any chain and arms again (see the bottom of this file).
+	var idleTimer = null;  // the once-a-second look at PageVisible
+	var pageCache = null;  // the host page panel; a tree walk per second for it would be a walk for nothing
+	var scoreCache = null;  // the scoreboard under it, found once per page rather than once per look
+	var visible = false;   // the page's own PageVisible class, as last read
+	var lastWake = 0;      // ms of the last wake: the idle look never wakes more often than IDLE_WAKE_MS
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
 	function say(msg) { $.Msg(TAG + " " + msg); }
@@ -73,9 +89,11 @@ var N2D = (function () {
 	// The page this script was included into. The context panel is usually the page root, but walking for the
 	// paneltype costs nothing and cannot be wrong — the board's own lookup does the same thing for the same reason.
 	function page() {
+		if (ok(pageCache)) return pageCache;
 		var panel = $.GetContextPanel();
 		while (ok(panel) && panel.paneltype !== "CitadelPostGameNew") panel = panel.GetParent();
-		return ok(panel) ? panel : null;
+		pageCache = ok(panel) ? panel : null;
+		return pageCache;
 	}
 
 	// The engine names the match behind a click, and it does so even when Valve's own match-details throttle leaves
@@ -189,11 +207,11 @@ var N2D = (function () {
 	// deliberately: the screen publishes a team total, and filling every player with the team's number would look like
 	// data rather than the absence of it.
 	function document(match) {
-		var players = [], score = [0, 0], winning = 0;
+		var players = [], score = [0, 0], winning = -1, winners = 0;
 		for (var t = 0; t < 2; t++) {
 			var team = match.teams[t];
 			score[t] = team.totals.stats.kills;
-			if (team.win) winning = t;
+			if (team.win) { winning = t; winners++; }
 			for (var s = 0; s < team.rows.length; s++) {
 				var row = team.rows[s];
 				var one = {
@@ -216,6 +234,9 @@ var N2D = (function () {
 				players.push(one);
 			}
 		}
+		// A result nobody stated is unknown, not team 0: `-1` is what the URL format says for it. One team carrying
+		// `IsWinningTeam` names the winner; neither carrying it, or both, names nobody.
+		if (winners !== 1) winning = -1;
 		return {
 			match_info: {
 				match_id: num(match.id),
@@ -230,7 +251,9 @@ var N2D = (function () {
 				players: players.length,
 				timeline_columns: 0,
 				note: "Read from the game's own post-game scoreboard by 2d_native.js. The board is here; the per-time " +
-					"band is not, because the graph's columns are only visible one hover at a time. No provider was asked."
+					"band is not in this document, because a graph column's numbers exist only in the tooltip its hover " +
+					"opens — it is read in a second pass and travels beside this document as $.PS2DBoard.band. No " +
+					"provider was asked."
 			},
 			timeline: []
 		};
@@ -245,16 +268,1130 @@ var N2D = (function () {
 
 		   The delivery is the SHARED GLOBAL, and it is enough because the two files travel together:
 		   `2d_poststats.js` reads `$.PS2DBoard` while it builds the panel URL and puts the board in the query
-		   (compact, ~1 KB a match), and the page decodes it into the document shape it already draws. No helper, no
-		   provider, no replay, and nothing written anywhere. A Panorama global is the one thing that crosses between
-		   two scripts in one layout (FINDINGS §20), which is why this is a global and not an event. */
+		   (compact: ~700 characters a board, ~1.3 KB with the band and the souls by source), and the page decodes it
+		   into the document shape it already draws. No helper, no provider, no replay, and nothing written anywhere.
+		   A Panorama global is the one thing that crosses between two scripts in one layout (FINDINGS §20), which is
+		   why this is a global and not an event. */
 		var at = Date.now();
 		try {
 			$.PS2DBoard = { id: String(id), at: at, doc: doc };
 		} catch (e) {
 			say("the shared global refused the board: " + (e && e.message ? e.message : e));
 		}
-		say("the board is in hand for match " + id + "; the panel's URL carries it");
+		// True as written, which it was not before: this only puts the board in the shared global, and no URL exists yet. A
+		// URL built from now on — the next press, or the delivery a page can ask for — is the one that carries it.
+		say("the board is in hand for match " + id + "; any URL built from now on carries it");
+	}
+
+	// =========================== THE BAND AND THE SOULS BY SOURCE ===========================
+	//
+	// WHY THIS IS A SECOND PASS. The Graphs screen draws one bare Panel per sample and puts no value on it: no attribute,
+	// no bound label, nothing a walk can read. The numbers behind a column exist only in the tooltip that the column's own
+	// `onmouseover` opens, so reading the series means hovering every column in turn and reading the tooltip it opens —
+	// one frame per column, forty-odd frames. That cannot live inside the walk above, which finishes in one pass and has
+	// to finish before the button is pressed. So the walk reads the board, this reads the graphs afterwards, writes what
+	// it found into the same `$.PS2DBoard`, and `2d_poststats.js` takes whatever is there when the press comes. A press
+	// made in the second before this finishes simply carries no band, which is a state the page already draws.
+	//
+	// WHERE THE MECHANISM COMES FROM. `mods/detailed-postgame` reads these same columns the same way — `hover()`,
+	// `readTip()`, `graphType()`, `graphTypeId()` in its `pg_board.js` — live-verified on clients 6861/6864, and its
+	// notes record the two facts this file depends on: the stock graphs have 40 evenly spaced columns with no per-minute
+	// data anywhere else, and a column's only readable numbers are its tooltip's. Nothing here is new engine knowledge.
+	//
+	// WHAT IT COSTS ON SCREEN, SAID PLAINLY. The pass switches the Graphs screen's type dropdown, switches its team/player
+	// toggle, opens the stock tooltip once per column, hides it again, and puts the dropdown back. On a page the reader may
+	// be looking at, that is a visible second or two of the graph changing under them. It runs once per match, after the
+	// board is in hand, and only when there is a board to extend.
+	//
+	// EVERY FAILURE IS EMPTY, AND NOTHING IS EVER GUESSED. No `#Graphs`, no columns, a tooltip that does not parse, a
+	// column that does not answer within a few frames, two team rows that cannot be told apart (a Street Brawl ends every
+	// player on one soul total, so neither row is "team 0"): each of those voids its field. A band with one column missing
+	// is not shortened — the page draws it in column order, so a dropped column would move every later one and draw a lead
+	// that never happened. The band is every column or nothing. The souls by source are not all-or-nothing, because each
+	// entry carries its own slot and a missing player costs that player, not the field.
+	var TIP_ID = "PostGameGraphTooltip";
+	var FRAME_TRIES = 8;         // a tooltip fills a frame or two after its hover; eight frames unanswered is a miss
+	var TEAM_TOLERANCE = 0.005;  // the graph's last column can differ from the totals row by a few souls (live: 1 in 171,451)
+	var SHOWN_CLASS = "TooltipVisible";
+	// [localization token, English label, the id seen live on client 6864] — the ids are the engine's and may move, so the
+	// label is asked for first and this is only the answer when the dropdown cannot be read.
+	var TYPE_SOULS = ["#Citadel_GraphType_NetWorth", "Souls Collected", 0];
+	var TYPE_SOURCES = ["#Citadel_GraphType_SoulsBySource", "Souls by Source", 4];
+
+	// WHAT THE GRAPH LOOKS LIKE, READ ONCE AND PUT BACK ONCE. The owner sees the stock graph rebuild three times while the
+	// pass swaps pages, because every `setSelected` rebuilds it — including the ones that set what is already set. So the
+	// pass reads the state before it touches anything, writes only when the state differs, and puts the recorded state back
+	// on every way out. `saved` is what the reader had; `now` is what we believe is showing.
+	var kindState = { saved: "", now: "", changed: false };
+	var viewState = { saved: null, now: null, changed: false };   // true = team, false = player, null = not known yet
+
+	// The label a type spec wants, localized when the client localizes it and its English name otherwise.
+	function typeName(spec) {
+		var text = "";
+		try { text = String($.Localize(spec[0])); } catch (e) { text = ""; }
+		if (!text || text.indexOf("#") === 0) text = spec[1];
+		return text;
+	}
+
+	// The id of a type by its own label, from the dropdown's menu. -1 when the menu cannot name it, which is the caller's
+	// cue to say so rather than set something else.
+	function idForLabel(graphs, label) {
+		try {
+			var dd = graphs.FindChildTraverse("TypeDropDown");
+			var menu = ok(dd) && dd.AccessDropDownMenu ? dd.AccessDropDownMenu() : null;
+			if (!ok(menu)) return -1;
+			var want = String(label || "").toUpperCase();
+			if (!want) return -1;
+			var kids = menu.Children();
+			for (var i = 0; i < kids.length; i++) {
+				var hit = /^type_(\d+)$/.exec(String(kids[i].id || ""));
+				if (hit && labelText(kids[i]).toUpperCase() === want) return Number(hit[1]);
+			}
+		} catch (e) { /* the caller reports it */ }
+		return -1;
+	}
+
+	function currentKind(graphs) {
+		var dd = ok(graphs) ? graphs.FindChildTraverse("TypeDropDown") : null;
+		return ok(dd) ? labelText(dd) : "";
+	}
+
+	// WRITE ONLY IF IT DIFFERS. Returns whether it wrote.
+	function chooseType(graphs, spec) {
+		var want = typeName(spec);
+		var now = currentKind(graphs);
+		if (now && want && now.toUpperCase() === want.toUpperCase()) {
+			kindState.now = now;
+			if (DUMP) say("dump: type: already \"" + now + "\"; not changed");
+			return false;
+		}
+		var id = idForLabel(graphs, want);
+		if (id < 0) {
+			say("type: the dropdown's menu does not name \"" + want + "\"; left as it is");
+			return false;
+		}
+		if (!setType(graphs, id)) {
+			say("type: setSelected(type_" + id + ") for \"" + want + "\" threw; left as it is");
+			return false;
+		}
+		kindState.now = want;
+		kindState.changed = true;
+		if (DUMP) say("dump: type: set \"" + want + "\" (type_" + id + ") — the row count is the evidence");
+		return true;
+	}
+
+	// THE SAME RULE FOR THE VIEW: press only when the state we believe is not the one this step wants, and remember what we
+	// believe afterwards. `viewState.now` is set from the tooltip's row count (2 = team) or from our own press.
+	function changeView(graphs, want, why) {
+		if (viewState.now === want) {
+			if (DUMP) say("dump: view: already " + (want ? "team" : "player") + "; not pressed (" + why + ")");
+			return false;
+		}
+		if (!pressSwitchPage(graphs, why)) return false;
+		viewState.now = want;
+		viewState.changed = true;
+		return true;
+	}
+
+	// PUT IT BACK, ON EVERY WAY OUT. Only what we changed, and only when the reader's state differs from where we left it.
+	function restoreGraph(graphs) {
+		if (!ok(graphs)) return;
+		if (kindState.changed && kindState.saved && String(kindState.now).toUpperCase() !== String(kindState.saved).toUpperCase()) {
+			var id = idForLabel(graphs, kindState.saved);
+			if (id >= 0 && setType(graphs, id)) {
+				kindState.now = kindState.saved;
+				say("type: restored \"" + kindState.saved + "\"");
+			} else {
+				say("type: could not restore \"" + kindState.saved + "\" (the menu does not name it); it is left on \"" +
+					kindState.now + "\"");
+			}
+		}
+		if (viewState.saved !== null && viewState.now !== null && viewState.now !== viewState.saved) {
+			if (pressSwitchPage(graphs, "restore the view the reader had")) {
+				viewState.now = viewState.saved;
+				say("view: restored " + (viewState.saved ? "team" : "player"));
+			} else {
+				say("view: could not restore " + (viewState.saved ? "team" : "player") + "; it is left in " +
+					(viewState.now ? "team" : "player"));
+			}
+		}
+	}
+
+	// ================================ ONE-SHOT DIAGNOSTIC DUMP ================================
+	//
+	// WHAT THIS IS FOR, AND THAT IT IS TEMPORARY. Two live sessions have read "no parsable tooltip" out of the graphs pass
+	// without being able to say whether `PostGameGraphTooltip` exists on this client at all, how many child rows it has, or
+	// what their text is: the F6 debugger shows that to whoever is at the machine and to nobody else. This dumps it to
+	// console.log instead — once per page show, three dumps in all — and it exists to answer one question.
+	//
+	// TURN IT OFF: set DUMP to false (or delete this block and the three call sites) once the shape is known. It reads
+	// panels and logs; it keeps no state anything else consults, it schedules nothing, and it cancels nothing.
+	var DUMP = true;             // diagnostic: remove or set false once the shape is known
+	var DUMP_MAX = 700;          // lines per page show: this round dumps three deep trees, so 400 was too few
+	var dumped = { root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
+	var dumpedLines = 0;
+	var DUMP_DEPTH = 8;          // a panel tree is deeper than it is interesting; the sibling board stops at 8 as well
+
+	// A line per node: depth as "··", then the id, then the class attribute when it reads, then — for a Label only — its
+	// text. Every panel call is inside its own try: a dump that throws is worse than no dump, because it takes the rest of
+	// the frame's work with it.
+	function dumpLine(panel, level) {
+		var out = "", i;
+		for (i = 0; i < level; i++) out += "··";
+		var id = "";
+		try { id = panel.id === undefined || panel.id === null ? "" : String(panel.id); } catch (e) { id = ""; }
+		out += id;
+		var cls = "";
+		try { cls = String(panel.GetAttributeString("class", "") || ""); } catch (e) { cls = ""; }
+		cls = cls.replace(/\s+/g, " ").replace(/^ | $/g, "");
+		if (cls) out += " ." + cls.split(" ").join(".");
+		var isLabel = false;
+		try { isLabel = String(panel.paneltype || "") === "Label"; } catch (e) { isLabel = false; }
+		if (isLabel) {
+			var text = "<notext>", raw = null;
+			try { raw = panel.text; } catch (e) { raw = null; text = "<notext>"; }
+			if (raw !== null) text = String(raw === undefined || raw === null ? "" : raw);
+			text = text.replace(/\s+/g, " ");
+			out += ' "' + (text.length > 60 ? text.slice(0, 60) + "…" : text) + '"';
+		}
+		return out;
+	}
+
+	// `depth` is how many levels BELOW this panel to descend (the panel itself is level 0), capped at DUMP_DEPTH; `budget`
+	// is this dump's share of DUMP_MAX. Lines are built first and emitted in one pass, one say() each, so every line
+	// carries this file's tag and `rg 'dump:'` finds them all.
+	function dumpTree(panel, depth, budget, label) {
+		if (!DUMP) return;
+		try {
+			var room = Math.min(budget, DUMP_MAX - dumpedLines) - 1;   // the root line is one of the budget's lines
+			if (!ok(panel) || room <= 0) {
+				say("dump: " + label + " skipped (" + (ok(panel) ? "the line budget is spent" : "no panel") + ")");
+				return;
+			}
+			var cap = Math.min(depth, DUMP_DEPTH), lines = [dumpLine(panel, 0)], nodes = 0, deepest = 0;
+			function walk(parent, level) {
+				if (level >= cap) return;
+				var count = 0;
+				try { count = parent.GetChildCount(); } catch (e) { count = 0; }
+				for (var i = 0; i < count && nodes < room; i++) {
+					var child = null;
+					try { child = parent.GetChild(i); } catch (e) { child = null; }
+					if (!child) continue;
+					lines.push(dumpLine(child, level + 1));
+					nodes++;
+					if (level + 1 > deepest) deepest = level + 1;
+					walk(child, level + 1);
+				}
+			}
+			walk(panel, 0);
+			say("dump: " + label + " (" + nodes + " nodes, depth " + deepest + ")");
+			for (var j = 0; j < lines.length; j++) {
+				say("dump: " + lines[j]);
+				dumpedLines++;
+			}
+		} catch (e) {
+			say("dump: failed: " + e);
+		}
+	}
+
+	// Which way the graphs pass went. One line, because "no band" has five reasons and they look identical from outside.
+	function dumpExit(what) {
+		if (!DUMP) return;
+		say("dump: readGraphs exit: " + what);
+	}
+
+	// THE LINE THAT SETTLES IT. Called at the first column hover of the pass, whether the tooltip answers or not: if it is
+	// there, its whole subtree is dumped (its rows, their ids, their text); if it is not, the graph's own children are
+	// dumped instead and the id that was looked for is named, so "no tooltip" and "a tooltip in a shape we do not parse"
+	// stop looking the same in the log.
+	function dumpTooltip(graphs) {
+		if (!DUMP) return;
+		var tip = tooltip();
+		if (ok(tip)) { dumpTree(tip, 6, 200, "tooltip " + TIP_ID); return; }
+		say("dump: tooltip not found; looked for " + TIP_ID);
+		dumpTree(ok(graphs) ? graphs : null, 1, 60, "graph root, one level");
+	}
+
+	// ============================ THE REPLAY URL, PROBED BY NAME ============================
+	//
+	// WHAT THIS IS FOR. Whether the client puts a replay's URL anywhere a panel can read it is the last cheap question about
+	// the replay path, and Panorama cannot enumerate attributes — only `GetAttributeString(name, default)` and
+	// `HasAttribute(name)` for a name you already know — so this is a fixed list of guesses, not a walk. A native click
+	// handler that builds the URL and never stores it is the expected answer; this is what would prove otherwise.
+	//
+	// ALREADY KNOWN, so the next session does not re-derive it: the client logs no `dem.bz2` / `replay_salt` anywhere,
+	// Panorama cannot read console.log anyway, and `upstream/` has only the stock layout and styles — so the URL's path is
+	// compiled into pak01. In THIS pak's copy of the page the footer is `class="FooterBarBR"` holding
+	// `<MatchDetailsReplayButton id="ReplayButton" />`: `ReplayButton` is an id and `FooterBarBR` is a CLASS, so the parent is
+	// reached through the button, not by id. (The sibling board's notes call it an id; the layout says class.)
+	var ATTRS = ["src", "texture", "image", "scaledImageTexture", "movie", "tooltip_text", "tooltiptext", "onactivate",
+		"onmouseover", "defaultfocus", "acceptsfocus", "hittest", "style", "data-url", "data-replay", "url", "href",
+		"replay", "replay_url", "match_id", "command", "action"];
+	var DIALOG_VARS = ["replay", "url", "match_id"];
+
+	function idOf(panel) {
+		try { return String(panel.id === undefined || panel.id === null ? "" : panel.id); } catch (e) { return ""; }
+	}
+	function classOf(panel) {
+		try { return String(panel.GetAttributeString("class", "") || ""); } catch (e) { return ""; }
+	}
+	function dotted(cls) { return String(cls || "").split(" ").join("."); }
+	function typeOf(panel) {
+		try { return String(panel.paneltype || "?"); } catch (e) { return "?"; }
+	}
+
+	// ONE LINE PER PANEL, and only when something answered. Every call has its own try: Panorama throws on a property a
+	// panel type does not have, and one throw would take the rest of the probe with it.
+	function attrProbe(panel, label) {
+		if (!DUMP || !ok(panel)) return;
+		var found = [], i, value = "";
+		for (i = 0; i < ATTRS.length; i++) {
+			value = "";
+			try { value = String(panel.GetAttributeString(ATTRS[i], "") || ""); } catch (e) { value = ""; }
+			if (value) found.push(ATTRS[i] + '="' + value.slice(0, 200) + '"');
+		}
+		// Not attributes, but a native panel can carry its state this way and each costs one guarded call.
+		for (i = 0; i < DIALOG_VARS.length; i++) {
+			value = "";
+			try { value = String(panel.GetDialogVariable(DIALOG_VARS[i]) || ""); } catch (e) { value = ""; }
+			if (value) found.push('dialog.' + DIALOG_VARS[i] + '="' + value.slice(0, 200) + '"');
+		}
+		// A Label's own text is a property, not an attribute, and it is what says "REPLAY EXPIRED".
+		var isLabel = false;
+		try { isLabel = String(panel.paneltype || "") === "Label"; } catch (e) { isLabel = false; }
+		if (isLabel) {
+			value = "";
+			try { value = String(panel.text === undefined || panel.text === null ? "" : panel.text); } catch (e) { value = ""; }
+			if (value) found.push('text="' + value.replace(/\s+/g, " ").slice(0, 200) + '"');
+		}
+		if (!found.length) return;
+		say("dump: attrs " + label + " " + found.join(" "));
+	}
+
+	// ONCE PER PAGE SHOW, and not before the footer exists: the button is created with the page, so a first look that finds
+	// neither the button nor its parent is a look too early, not an answer.
+	function dumpReplay() {
+		if (!DUMP || dumped.replay) return;
+		try {
+			var root = page();
+			if (!ok(root)) return;
+			var button = root.FindChildTraverse("ReplayButton");
+			var bar = root.FindChildTraverse("FooterBarBR");
+			if (!ok(button) && !ok(bar)) return;
+			dumped.replay = true;
+
+			if (ok(button)) {
+				var parent = null;
+				try { parent = button.GetParent ? button.GetParent() : null; } catch (e) { parent = null; }
+				say("dump: replay button found: id \"" + idOf(button) + "\" class ." + dotted(classOf(button)) + ", parent " +
+					(ok(parent) ? "id \"" + idOf(parent) + "\" class ." + dotted(classOf(parent)) : "none"));
+				if (!ok(bar)) bar = parent;
+			} else {
+				say("dump: no #ReplayButton on this page; the footer was reached by id instead");
+			}
+
+			// EVERY PANEL OF THE PAGE WHOSE ID OR CLASS NAMES A REPLAY, so the log says what exists rather than what was
+			// assumed: one summary line, then a probe of each, capped.
+			var hits = [], visited = 0;
+			function walk(panel, depth) {
+				if (!ok(panel) || depth > 16 || visited > 4000 || hits.length > 40) return;
+				visited++;
+				var id = idOf(panel), cls = classOf(panel);
+				if (/replay/i.test(id) || /replay/i.test(cls)) hits.push({ panel: panel, label: id || "(no id ." + dotted(cls) + ")" });
+				var kids = [];
+				try { kids = panel.Children ? panel.Children() : []; } catch (e) { kids = []; }
+				for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+			}
+			walk(root, 0);
+			var names = [], h;
+			for (h = 0; h < hits.length; h++) names.push(hits[h].label);
+			say("dump: replay sweep: " + hits.length + " panel(s) with \"replay\" in their id or class (" + visited +
+				" panels walked)" + (hits.length ? ": " + names.join(", ") : ""));
+
+			// The page itself, for a dialog variable that carries the match or the url.
+			attrProbe(root, "page CitadelPostGameNew");
+			if (ok(button)) attrProbe(button, "ReplayButton");
+			if (ok(bar)) attrProbe(bar, "ReplayButton's parent (" + (idOf(bar) || "no id") + " ." + dotted(classOf(bar)) + ")");
+			// The parent's other children: a sibling label is where an expiry date or a url would sit.
+			var siblings = [];
+			try { siblings = ok(bar) && bar.Children ? bar.Children() : []; } catch (e) { siblings = []; }
+			for (h = 0; h < siblings.length && h < 12; h++) {
+				if (ok(button) && siblings[h] === button) continue;
+				attrProbe(siblings[h], "sibling " + h + " (" + (idOf(siblings[h]) || "." + dotted(classOf(siblings[h]))) + ")");
+			}
+			// And everything the sweep found, skipping what has been probed already.
+			for (h = 0; h < hits.length && h < 12; h++) {
+				if (ok(button) && hits[h].panel === button) continue;
+				if (hits[h].panel === bar) continue;
+				attrProbe(hits[h].panel, hits[h].label);
+			}
+		} catch (e) {
+			say("dump: replay probe failed: " + e);
+		}
+	}
+
+	// ============================== THE TEAM VIEW: SwitchPage ==============================
+	//
+	// WHAT THE DEEP DUMP FOUND (2026-12-17 03:09, match 155644601): the graph root holds YLabels, XLabels, TypeDropDown,
+	// SwitchPage, TeamCtnLeft, TeamCtnRight, RightPlayers, TeamScoreFriendly, TeamScoreEnemy and PlayerButton1…9 — and
+	// `setSelected(type_0)` and `CitadelGraphShowAsTeam` both "accepted" (returned without throwing) while the tooltip stayed
+	// the nine-row per-player souls-by-source shape. So "accepted" means only "did not throw", and the type dropdown is not
+	// where the team view lives. `SwitchPage` is a panel nobody has pressed yet.
+	//
+	// THE ONLY EVIDENCE IS THE ROW COUNT. Two rows plus a clock is the team shape and the band read; anything else is not,
+	// and nothing here treats a call's return value as proof of a change.
+	function dumpSwitchPage(graphs) {
+		if (!DUMP) return;
+		try {
+			var panel = ok(graphs) ? graphs.FindChildTraverse("SwitchPage") : null;
+			if (!ok(panel)) {
+				say("dump: no #SwitchPage under the graph root; the team view was not tried");
+				return;
+			}
+			var kids = -1;
+			try { kids = panel.GetChildCount(); } catch (e) { kids = -1; }
+			say("dump: SwitchPage: id \"" + idOf(panel) + "\" class ." + dotted(classOf(panel)) + ", paneltype " + typeOf(panel) +
+				", " + (kids < 0 ? "child count unreadable" : kids + " children"));
+			// Its subtree at depth 3: a two-state control usually keeps the state — or the sibling it switches to — inside.
+			dumpTree(panel, 3, 60, "SwitchPage");
+			dumped.switchPage = true;
+			dumped.pressed = pressSwitchPage(graphs, "the band needs the team view");
+			if (dumped.pressed) say("dump: the tooltip's row count below is the evidence, not the acceptance above");
+		} catch (e) {
+			say("dump: SwitchPage probe failed: " + e);
+		}
+	}
+
+	var hovered = null;
+	var tipCache = null;
+	var graphFault = "";         // why the band pass gave up, if it did: "notooltip", "rows" or "pairing"
+	var lastRows = -1;           // the last tooltip row count this pass actually saw: 2 means the team view
+	var graphState = null;       // the graphs pass that is running, so a wake can cancel it; see wake()
+	var graphDone = "";          // the match whose graphs were already read: one pass per match, not one per poll
+
+	// The page is not the window root, and the graph tooltip is: it is a TooltipManager layer, not a child of this page.
+	function windowRoot() {
+		var panel = $.GetContextPanel();
+		while (ok(panel) && ok(panel.GetParent ? panel.GetParent() : null)) panel = panel.GetParent();
+		return ok(panel) ? panel : null;
+	}
+
+	// The shared board, when it is still the one this pass is working on. Every write below goes through this: a board that
+	// has been replaced belongs to another match and must not be stamped with this one's read.
+	function boardNow(match) {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { return null; }
+		if (!board || String(board.id) !== String(match.id)) return null;
+		return board;
+	}
+
+	// `MatchDetailsGraphs id="Graphs"`, inside the Graphs screen of the carousel. Present whether or not that screen is the
+	// one on show — the carousel keeps all four and the sibling board reads these columns from the scoreboard screen.
+	function graphRoot() {
+		var panel = page();
+		var graphs = ok(panel) ? panel.FindChildTraverse("Graphs") : null;
+		return ok(graphs) ? graphs : null;
+	}
+
+	// The columns: the children of the canvas the engine draws the series into. Their count is the engine's, never a
+	// constant here — this file must not care that a current client spaces 40 of them.
+	function columns(graphs) {
+		var canvas = ok(graphs) ? graphs.FindChildTraverse("Graph") : null;
+		var kids = ok(canvas) && canvas.Children ? canvas.Children() : [];
+		return kids || [];
+	}
+
+	function tooltip() {
+		if (ok(tipCache)) return tipCache;
+		var top = windowRoot();
+		var tip = ok(top) ? top.FindChildTraverse(TIP_ID) : null;
+		tipCache = ok(tip) ? tip : null;
+		return tipCache;
+	}
+
+	// The tooltip's own labels in document order, whitespace collapsed: "27:51", "The Amber Hand", "171,451", "(50%)".
+	function tipTokens() {
+		var tip = tooltip();
+		if (!ok(tip)) return [];
+		var out = [];
+		function walk(panel, depth) {
+			if (!ok(panel) || depth > 16) return;
+			try { if (panel.visible === false) return; } catch (e) { /* a panel with no visible flag is drawn */ }
+			if (panel.paneltype === "Label") {
+				var text = String(panel.text === undefined || panel.text === null ? "" : panel.text);
+				text = text.replace(/\s+/g, " ").trim();
+				if (text) out.push(text);
+			}
+			var kids = panel.Children ? panel.Children() : [];
+			for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+		}
+		walk(tip, 0);
+		return out;
+	}
+
+	// "27:51 | The Amber Hand | 171,451 | (50%) | The Hidden King | 170,982 | (50%)" -> two rows.
+	// The stock tooltip is a clock, then (name, value, percent) per row, and one lone trailing number when the rows do not
+	// add up to the total (which is how souls by source counts a player's souls). Anything else is not a tooltip this file
+	// can read, and reads as no tooltip rather than as a partial one. `sig` is the freshness test: a hovered column must
+	// produce a tooltip that differs from the one before it, or the read is the previous column's.
+	function tipRows() {
+		var tokens = tipTokens();
+		if (tokens.length < 4) return null;
+		// The clock leads the stock tooltip (the sibling board reads it that way, live). A tooltip that leads with a line of
+		// its own — a heading — is accepted one token later rather than thrown away, because the first press on a real
+		// client read no tooltip at all and this is the cheapest difference that could explain it; the clock is found by
+		// its shape either way, and nothing else in the tooltip looks like a clock.
+		var at = /^\d+:\d\d$/.test(tokens[0]) ? 0 : (/^\d+:\d\d$/.test(tokens[1]) ? 1 : -1);
+		if (at < 0) return null;
+		var rest = tokens.slice(at + 1), total = null;
+		if (rest.length % 3 === 1) total = rest.pop();
+		if (rest.length % 3 !== 0 || !rest.length) return null;
+		var rows = [];
+		for (var i = 0; i < rest.length; i += 3) rows.push({ name: rest[i], value: num(rest[i + 1]) });
+		return { rows: rows, total: total === null ? null : num(total), sig: tokens.join("|") };
+	}
+
+	function hideTip() {
+		var tip = tooltip();
+		try { if (ok(tip) && tip.BHasClass(SHOWN_CLASS)) tip.RemoveClass(SHOWN_CLASS); } catch (e) { /* nothing to hide */ }
+	}
+
+	// The stock column's own handler, dispatched rather than simulated: the tooltip opens from C++, in this same frame.
+	function hover(column) {
+		if (!ok(column)) return false;
+		try {
+			$.DispatchEvent("DispatchPanelEvent", column, "onmouseover");
+			hovered = column;
+			return true;
+		} catch (e) { return false; }
+	}
+
+	function unhover() {
+		var column = hovered;
+		hovered = null;
+		if (ok(column)) { try { $.DispatchEvent("DispatchPanelEvent", column, "onmouseout"); } catch (e) { /* already gone */ } }
+		hideTip();
+	}
+
+	function setType(graphs, id) {
+		var dd = ok(graphs) ? graphs.FindChildTraverse("TypeDropDown") : null;
+		if (!ok(dd)) return false;
+		try { dd.SetSelected("type_" + id); return true; } catch (e) { return false; }
+	}
+
+	function asTeam(graphs, on) {
+		try { $.DispatchEvent("CitadelGraphShowAsTeam", graphs, on ? 1 : 0); return true; } catch (e) { return false; }
+	}
+
+	// The graph type by its dropdown label. `AccessDropDownMenu` is the stock accessor the sibling board uses; when it or
+	// the option ids are not there, the id seen live is the fallback and the read either works or voids its field.
+	function typeId(graphs, spec) {
+		var found = idForLabel(graphs, typeName(spec));
+		return found < 0 ? spec[2] : found;
+	}
+
+	function labelText(panel) {
+		if (!ok(panel)) return "";
+		try { if (typeof panel.text === "string" && panel.text.trim()) return panel.text.trim(); } catch (e) { /* walk on */ }
+		var kids = panel.Children ? panel.Children() : [];
+		for (var i = 0; i < kids.length; i++) {
+			var text = labelText(kids[i]);
+			if (text) return text;
+		}
+		return "";
+	}
+
+	// The dropdown's current selection, so the pass can put it back. `GetSelected` is not an API this project has used
+	// before — it is tried and its failure is reported, never assumed.
+	function readType(graphs) {
+		try {
+			var dd = ok(graphs) ? graphs.FindChildTraverse("TypeDropDown") : null;
+			var got = ok(dd) && dd.GetSelected ? String(dd.GetSelected()) : "";
+			if (/^type_\d+$/.test(got)) return got;
+		} catch (e) { /* the caller restores what it can */ }
+		return "";
+	}
+
+	// (The old restoreType is gone: it read the dropdown with `GetSelected`, which answers nothing on this client, and then
+	// fell back to setting the souls graph — which fought the restore and left the reader's graph changed. `restoreGraph`
+	// reads the label the dropdown actually shows, and puts back that.)
+
+	// One step at a time, a frame apart, because the tooltip fills on a later frame than the hover. A step that has not
+	// answered after FRAME_TRIES frames ends its own list: an unanswered column is a column this file does not have.
+	function runList(steps, state, onEnd) {
+		var i = 0, tries = 0;
+		function attempt() {
+			if (state.cancelled) { onEnd(false); return; }
+			var got = null;
+			try { got = steps[i].check(tries); } catch (e) { got = null; }
+			if (got !== null && got !== undefined && got !== false) {
+				try { steps[i].take(got); } catch (e) { say("a graph step could not keep its read: " + e); }
+				i++;
+				tries = 0;
+				if (i >= steps.length) { onEnd(true); return; }
+				act();
+				return;
+			}
+			tries++;
+			if (tries > FRAME_TRIES) { onEnd(false); return; }
+			$.Schedule(0, attempt);
+		}
+		function act() {
+			try { steps[i].act(); } catch (e) { onEnd(false); return; }
+			$.Schedule(0, attempt);
+		}
+		act();
+	}
+
+	// A TOGGLE PRESSED BLIND IS A COIN FLIP: the control that would take the graph into the team view would take it out of
+	// it again. So the press is conditional on the row count the pass read BEFORE changing anything — two rows means the view
+	// is already the one the band needs, and the screenshot's dropdown (General vs Player-Specific) is not a view at all.
+	function needsViewSwitch(sawRows) { return sawRows !== 2; }
+
+	// WHICH TEAM A TOOLTIP ROW NAMES. The board is the only place a name means a player, so the match's own rows are the
+	// dictionary: a name that matches exactly one team's player is that team; a name that matches nobody, or players on both
+	// sides (two people called the same thing), names no team — and a column containing one is voided rather than guessed.
+	function teamOfName(match, name) {
+		var key = String(name === undefined || name === null ? "" : name).replace(/\s+/g, " ").replace(/^ | $/g, "").toUpperCase();
+		if (!key) return -1;
+		var team = -1;
+		for (var t = 0; t < 2; t++) {
+			for (var s = 0; s < match.teams[t].rows.length; s++) {
+				var who = String(match.teams[t].rows[s].personaname || "").replace(/\s+/g, " ").replace(/^ | $/g, "").toUpperCase();
+				if (!who || who !== key) continue;
+				if (team >= 0 && team !== t) return -1;   // the same name on both sides names nobody
+				team = t;
+			}
+		}
+		return team;
+	}
+
+	// THE COLUMN'S TWO TEAM TOTALS, FROM THE SHAPE THAT ARRIVED. One row per player — the shape this client actually draws —
+	// adds up to exactly the same two numbers a two-row team tooltip states outright.
+	function pairFromPlayers(tip, match) {
+		if (!tip || !tip.rows || !tip.rows.length) return null;
+		var sums = [0, 0], seen = {}, i;
+		for (i = 0; i < tip.rows.length; i++) {
+			var row = tip.rows[i], key = String(row.name || "").toUpperCase();
+			if (!key || seen[key]) return null;          // no name, or the same name twice: nothing here is attributable
+			seen[key] = 1;
+			var team = teamOfName(match, row.name);
+			if (team < 0) return null;                   // a name that is nobody: void this column, do not place it on a team
+			sums[team] += row.value;
+		}
+		return sums;
+	}
+
+	// BOTH SHAPES, ONE ANSWER. Two rows is the team view and pairs as it always did (the fast path, and the evidence that the
+	// graph is the right one). Anything else is summed per team. `checkTotals` is for the last column only, where the answer
+	// is known from the scoreboard: the graph is this match's souls graph when the sums are the two totals within the same
+	// tolerance a team tooltip is allowed — otherwise the lead would be invented from the wrong graph.
+	function columnPair(tip, match, totals, checkTotals) {
+		if (!tip || !tip.rows || !tip.rows.length) return null;
+		var pair = pairOf(tip, totals);
+		if (pair) return pair;
+		var sums = pairFromPlayers(tip, match);
+		if (!sums) return null;
+		if (checkTotals) {
+			var tolerance = Math.max(50, TEAM_TOLERANCE * (totals[0] + totals[1]));
+			if (Math.abs(sums[0] - totals[0]) + Math.abs(sums[1] - totals[1]) > tolerance) return null;
+		}
+		return sums;
+	}
+
+	// Which tooltip row is team 0. The graph's own last column equals the scoreboard's totals rows to within a soul or two,
+	// so the closer of the two pairings names the rows; a pairing that fits neither, or that fits both equally, names
+	// nothing and the band is dropped rather than signed with a coin toss.
+	function pairOf(tip, totals) {
+		if (!tip || !tip.rows || tip.rows.length !== 2) return null;
+		var a = tip.rows[0], b = tip.rows[1];
+		if (a.name === b.name) return null;
+		var keep = Math.abs(a.value - totals[0]) + Math.abs(b.value - totals[1]);
+		var swap = Math.abs(a.value - totals[1]) + Math.abs(b.value - totals[0]);
+		var tolerance = Math.max(50, TEAM_TOLERANCE * (totals[0] + totals[1]));
+		if (Math.min(keep, swap) > tolerance) return null;
+		if (keep === swap) return null;
+		return keep < swap ? [a.value, b.value] : [b.value, a.value];
+	}
+
+	// The band: the souls graph in team mode, read at the last column first (that is the read the totals can be checked
+	// against) and then column by column left to right, so the field comes out in column order.
+	function passBand(match, state, onDone) {
+		var graphs = graphRoot(), cols = columns(graphs);
+		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
+		var totals = [match.teams[0].totals.stats.souls, match.teams[1].totals.stats.souls];
+		var last = cols.length - 1, prev = "", pairs = [], final = null, sawRows = -1;
+		graphFault = "";
+		lastRows = -1;
+
+		function step(index) {
+			var column = cols[index < 0 ? last : index];
+			var where = index < 0 ? "the last column" : "column " + index;
+			return {
+				act: function () { hover(column); },
+				check: function (tries) {
+					// DUMP 2: at the first column of the pass, and one frame after its hover, whether the tooltip answered.
+					if (DUMP && !dumped.tooltip && tries === 0 && index < 0) {
+						dumped.tooltip = true;
+						dumpTooltip(graphs);
+					}
+					var tip = tipRows(), giving = tries >= FRAME_TRIES;
+					// DUMP 2b: the row count after the SwitchPage press, which is the only evidence that anything changed.
+					if (DUMP && dumped.switchPage && dumped.pressed && !dumped.switchRows && (tip || giving)) {
+						dumped.switchRows = true;
+						lastRows = tip ? tip.rows.length : -1;
+						if (tip && viewState.now !== null) viewState.now = tip.rows.length === 2;   // what the press did, if anything
+						say("dump: " + (dumped.pressed ? "after the SwitchPage press" : "after the SwitchPage attempt (the press threw)") + ": " +
+							(tip ? tip.rows.length + " row(s) (" + tip.sig.slice(0, 160) + ")" +
+							(tip.rows.length === 2 ? " — the team shape" : " — not the team shape") : "no parsable tooltip"));
+					}
+					// An empty or unparsable tooltip and a tooltip whose rows name nobody are different faults, and both are
+					// said out loud once, because that sentence is how the next session knows which one it is.
+					if (!tip || !tip.rows.length) {
+						if (giving) {
+							graphFault = "notooltip";
+							say("band: " + where + " gave no parsable tooltip (" + tipTokens().join(" | ").slice(0, 200) + ")");
+						}
+						return null;
+					}
+					if (tip.sig === prev && tries < FRAME_TRIES) return null;
+					// WHATEVER SHAPE IT HAS. Two rows pair as they always did; one row per player is summed per team; a row
+					// that names nobody voids the column rather than being placed on a team.
+					var pair = columnPair(tip, match, totals, index < 0);
+					if (!pair && giving) {
+						graphFault = "pairing";
+						say("band: " + where + " gave " + tip.rows.length + " row(s) that neither pair with nor add up to the " +
+							"team totals (" + tip.sig.slice(0, 200) + ")");
+					}
+					return pair ? { sig: tip.sig, pair: pair, rows: tip.rows.length } : null;
+				},
+				take: function (got) {
+					prev = got.sig;
+					if (index < 0) {
+						final = got.pair;
+						// THE IDENTIFICATION, ON THE EVIDENCE. The dropdown's own answer is a convenience that does not even
+						// arrive on this client; what makes this the souls graph is that its last column is this match's two
+						// team totals, to within a soul or two — stated in two rows in the team view, added up from one row
+						// per player in the view the client actually draws. Said out loud either way, with the shape.
+						say("the souls graph is showing: " + where + " " +
+							(got.rows === 2 ? "pairs with" : "sums to (" + got.rows + " player rows)") +
+							" the team totals (" + final[0] + " / " + final[1] + " against " + totals[0] + " / " + totals[1] + ")");
+					} else pairs[index] = got.pair;
+				}
+			};
+		}
+
+		/* 0. WHAT THE GRAPH SHOWS NOW, before anything is touched. The row count at the last column is the only readable
+		   state, and it decides whether a view switch is needed at all. */
+		var probe = {
+			act: function () { hover(cols[last]); },
+			check: function (tries) {
+				var tip = tipRows();
+				if (!tip) {
+					if (tries >= FRAME_TRIES) {
+						graphFault = "notooltip";
+						say("band: the last column gave no parsable tooltip before any switch (" +
+							tipTokens().join(" | ").slice(0, 200) + ")");
+					}
+					return null;
+				}
+				if (tip.sig === prev && tries < FRAME_TRIES) return null;
+				return tip;
+			},
+			take: function (tip) {
+				prev = tip.sig;
+				sawRows = tip.rows.length;
+				lastRows = tip.rows.length;
+				// The first row count of the pass is the reader's own view, and it is what the restore goes back to.
+				if (viewState.saved === null) {
+					viewState.saved = tip.rows.length === 2;
+					viewState.now = viewState.saved;
+				}
+				if (DUMP) {
+					say("dump: the graph shows " + tip.rows.length + " row(s) before any switch (" +
+						(tip.rows.length === 2 ? "the team shape" : "not the team shape") + ")");
+				}
+			}
+		};
+		/* 1. THE VIEW BEFORE THE TYPE, and only when that row count asks for it. `SwitchPage` is the one control the deep
+		   dump found that is not a container, a label or a player button, and it goes first because a General type read in
+		   player view is a wall of rows nobody can pair. */
+		var view = {
+			act: function () {
+				if (!needsViewSwitch(sawRows)) {
+					if (DUMP) say("dump: view: already the team shape; not pressed");
+					return;
+				}
+				if (DUMP && !dumped.switchPage) {
+					// The description and the subtree are worth one look on the first press; after that the press and the
+					// row count are the evidence.
+					dumped.switchPage = true;
+					dumpSwitchPage(graphs);
+					return;
+				}
+				changeView(graphs, true, "the band needs the team view");
+			},
+			check: function () { return true; },
+			take: function () {}
+		};
+		/* 2. THE TYPE: "Souls Collected", the first item of the General group the screenshot shows. `typeId` asks the
+		   dropdown's own menu for that label first, and the id seen live (0) is only the fallback — and the line below
+		   records what the dropdown says it is showing afterwards, because a call returning is not a graph changing. */
+		var kind = {
+			act: function () {
+				chooseType(graphs, TYPE_SOULS);      // writes only when the label differs, and records that it wrote
+				asTeam(graphs, true);                // a convenience; the row count is the evidence
+				if (DUMP) say("dump: the dropdown now shows \"" + currentKind(graphs) +
+					"\" — \"Souls Collected\" is what the band needs");
+			},
+			check: function () { return true; },
+			take: function () {}
+		};
+		var steps = [probe, view, kind];
+		steps.push(step(-1));
+		for (var c = 0; c < last; c++) steps.push(step(c));
+		runList(steps, state, function (allRead) {
+			if (!allRead || !final) { onDone(null, graphFault); return; }
+			var band = [];
+			for (var i = 0; i < last; i++) {
+				if (!pairs[i]) { onDone(null, graphFault || "pairing"); return; }   // a gap voids the field: a shifted band is a wrong lead
+				band.push(pairs[i][0] - pairs[i][1]);
+			}
+			band.push(final[0] - final[1]);
+			onDone(band, "");
+		});
+	}
+
+	// The souls by source: the same graph on its per-player setting, at the last column, one pick per player. The panel's
+	// buckets are read in the order it gives them, and their number is the panel's business — a recorded client gave seven
+	// to nine per player, so this never assumes the five the URL format's shape happens to show.
+	// THE PRESS, IN THE THREE FORMS THE ENGINE MIGHT TAKE. The live log of 03:17 is unambiguous: `DispatchEvent("Activated",
+	// panel, "")` throws "Event arguments could not be parsed", so the argument list is what the engine refuses, not the
+	// event name. Each form gets its own try and the first that does not throw wins — and which one it was is logged, so the
+	// next session does not have to rediscover it. Whether the graph then changed is still only ever the row count.
+	function pressSwitchPage(graphs, why) {
+		var panel = ok(graphs) ? graphs.FindChildTraverse("SwitchPage") : null;
+		if (!ok(panel)) { if (DUMP) say("dump: SwitchPage press: no #SwitchPage to press (" + why + ")"); return false; }
+		var forms = [
+			["Activated(panel)", function () { $.DispatchEvent("Activated", panel); }],
+			["SetFocus()", function () {
+				if (typeof panel.SetFocus !== "function") throw new Error("no SetFocus on this panel");
+				panel.SetFocus();
+			}],
+			["Activate(panel)", function () { $.DispatchEvent("Activate", panel); }]
+		];
+		for (var i = 0; i < forms.length; i++) {
+			try {
+				forms[i][1]();
+			} catch (e) {
+				if (DUMP) say("dump: SwitchPage press: " + forms[i][0] + " threw: " + e);
+				continue;
+			}
+			if (DUMP) say("dump: SwitchPage press: " + forms[i][0] + " accepted — " + why);
+			return true;
+		}
+		if (DUMP) say("dump: SwitchPage press: all forms threw — " + why);
+		return false;
+	}
+
+	function passSources(match, state, onDone) {
+		var graphs = graphRoot(), cols = columns(graphs);
+		if (!ok(graphs) || !cols.length) { onDone(null); return; }
+		var last = cols.length - 1;
+		// A player's souls by source add up to the souls the scoreboard shows for them, which is what names the graph
+		// button; a total two players share names neither, and those buttons are left unread.
+		var slotOf = {}, shared = {}, counted = 0, t, s;
+		for (t = 0; t < 2; t++) {
+			for (s = 0; s < match.teams[t].rows.length; s++) {
+				var key = String(match.teams[t].rows[s].stats.souls);
+				if (slotOf[key] === undefined) slotOf[key] = t * 6 + s;
+				else shared[key] = 1;
+				counted++;
+			}
+		}
+		var buttons = counted < 12 ? counted : 12, got = {}, prev = "";
+
+		function step(n) {
+			return {
+				act: function () {
+					try { $.DispatchEvent("CitadelMatchDetailsGraphClickPlayer", graphs, n); } catch (e) { /* the read fails next */ }
+					hover(cols[last]);
+				},
+				check: function (tries) {
+					var tip = tipRows();
+					if (!tip || !tip.rows.length) return null;
+					if (tip.sig === prev && tries < FRAME_TRIES) return null;
+					return tip;
+				},
+				take: function (tip) {
+					prev = tip.sig;
+					var rows = [], sum = 0;
+					for (var i = 0; i < tip.rows.length; i++) {
+						// NAME AND NUMBER, kept together: the panel's rows are (name, value, percent) triples and the names
+						// are not the same set for every player — Urn, Trophy Collector and Cultist Sacrifice appear only for
+						// the hero who has them — so the numbers alone could never be labelled afterwards.
+						rows.push({ name: String(tip.rows[i].name || ""), value: tip.rows[i].value });
+						sum += tip.rows[i].value;
+					}
+					var slot = slotOf[String(sum)];
+					if (shared[String(sum)] || slot === undefined) {
+						// The buckets are a player's souls by source, so they add up to the souls the scoreboard shows for
+						// them; a sum that names nobody is either two players on one total or not this match's graph.
+						say("sources: button " + n + " sums to " + sum + ", which names no single player; that read is dropped");
+						return;
+					}
+					got[slot] = rows;
+				}
+			};
+		}
+
+		var steps = [{
+			act: function () {
+				chooseType(graphs, TYPE_SOURCES);
+				asTeam(graphs, false);
+				// THE SOURCES NEED THE PLAYER VIEW, and the same rule gets them there: press only when the view we believe is
+				// showing is not the one this step wants. When the reader had the player view anyway, this press is also the
+				// restore, and `restoreGraph` then finds nothing left to put back.
+				changeView(graphs, false, "the souls by source need the player view");
+			},
+			check: function () { return true; },
+			take: function () {}
+		}];
+		for (var n = 1; n <= buttons; n++) steps.push(step(n));
+		runList(steps, state, function () {
+			var out = [], slot;
+			for (slot = 0; slot < 12; slot++) if (got[slot]) out.push({ slot: slot, buckets: got[slot] });
+			onDone(out.length ? out : null);
+		});
+	}
+
+	// THE PASS ITSELF, once per match and only after the board is in hand. What it finds goes onto the board object the URL
+	// builder already reads, so there is no second channel and no second message: `$.PS2DBoard.band` and
+	// `$.PS2DBoard.sources` are filled in when the graphs answer, and a press before that carries neither.
+	function readGraphs(match) {
+		if (!match || graphDone === String(match.id)) return;
+		graphDone = String(match.id);
+		// A FRESH SLATE BEFORE ANYTHING ELSE, so the restore is a no-op on the ways out that change nothing — otherwise an
+		// early "no graphs root" would try to put back the label the PREVIOUS match recorded.
+		kindState = { saved: "", now: "", changed: false };
+		viewState = { saved: null, now: null, changed: false };
+		var matchPage = page(), graphs = graphRoot(), cols = ok(graphs) ? columns(graphs) : [], state = { cancelled: false };
+		if (DUMP) say("dump: readGraphs entered for match " + match.id);
+		// THE PASS IS OVER, WHATEVER IT FOUND. `graphsAt` is stamped on every way out — including the two that read nothing —
+		// because the host waits on it to know whether a re-open could carry a band yet. Without it, a page whose graph can
+		// never be read would be told "not yet" forever, and the board it asked for would never be delivered.
+		function over() {
+			var done = boardNow(match);
+			if (done) done.graphsAt = Date.now();
+			restoreGraph(graphs);   // nothing has been changed on these ways out, and this is a no-op if so
+		}
+		if (!ok(matchPage)) { say("no post-game page to read: no band, no souls by source"); dumpExit("no page"); over(); return; }
+		if (!ok(graphs)) { say("no #Graphs on this page: no band, no souls by source"); dumpExit("no graphs root"); over(); return; }
+		if (cols.length < 2) {
+			say("the graphs have no columns yet: no band, no souls by source");
+			dumpExit("fewer than two columns (" + cols.length + ")");
+			over();
+			return;
+		}
+		graphState = state;   // from here a wake can cancel this pass; the two ways out above own nothing to cancel
+		// WHAT THE READER HAD, READ BEFORE ANYTHING IS TOUCHED. The label is what the dropdown shows (the only readable form
+		// on this client); the view is filled by the pass's first tooltip, because 2 rows is the team view.
+		kindState.saved = currentKind(graphs);
+		// DUMP 1: the graph root, five levels deep, and the canvas under it if that is a different panel. The 2026-12-17
+		// 02:54 dump showed `Graphs (3 nodes, depth 2)` — a root with two unnamed children and nothing readable at depth 2 —
+		// which cannot be where the columns and the type control live, and a shallower dump cannot say where they do.
+		if (DUMP && !dumped.root) {
+			dumped.root = true;
+			dumpTree(graphs, 5, 120, "graph root");
+			var canvas = ok(graphs) ? graphs.FindChildTraverse("Graph") : null;
+			if (ok(canvas) && canvas !== graphs) {
+				dumped.canvas = true;
+				dumpTree(canvas, 5, 120, "graph canvas #Graph");
+			} else {
+				say("dump: no #Graph under the graph root; the columns are looked for in the root's own subtree");
+			}
+		}
+		var saved = readType(graphs);
+		say("reading the graphs: " + cols.length + " columns for the band, then the souls by source (" +
+			(saved ? "the dropdown says " + saved : "the dropdown does not name the graph on this client: it is identified by its own last column") + ")");
+		function finish(band, sources) {
+			// ONE RULE FOR THE WHOLE PASS, on every way out — a read, a failure, a wake cancelling us: the graph goes back to
+			// what the reader had, and only what this pass changed is changed back.
+			unhover();
+			restoreGraph(graphs);
+			// A wake owns the graphs now: the pass stops here, and says so, because "no band" has this as one of its reasons.
+			if (state.cancelled) {
+				if (graphState === state) graphState = null;
+				dumpExit("cancelled by a wake");
+				return;
+			}
+			if (graphState === state) graphState = null;
+			var board = boardNow(match);
+			if (!board) {
+				say("the board was replaced while the graphs were read: band and sources dropped");
+				return;
+			}
+			board.band = band || [];
+			board.sources = sources || [];
+			/* WHEN, SO THE HOST CAN ANSWER A PAGE THAT WAS GIVEN ITS URL TOO EARLY. A panel's URL is built once, so a band
+			   that finishes after that cannot be in it. The page asks for what it is missing by title — `2DPS:WANT:BAND` or
+			   `2DPS:WANT:BOARD`, read by `2d_poststats.js` — and the host watches these clocks: a timestamp means "the read
+			   is done and it produced something", `0` means "nothing to send". `graphsAt` is the odd one out: it is written
+			   on every way out of the pass, so the host can tell "still reading" from "read nothing" and stop waiting for a
+			   band that is never coming. None of them is in the payload — the page never needs a clock, only the board.
+			   `bandAt`/`sourcesAt` are written at the end of the whole pass because the re-open is built from the board as
+			   it stands: a band published a second early would have cost the souls by source, which finish right after. */
+			var now = Date.now();
+			board.bandAt = band ? now : 0;
+			board.sourcesAt = sources ? now : 0;
+			board.graphsAt = now;
+			say("graphs read: band " + (band ? band.length + " columns" : "unread") +
+				", souls by source " + (sources ? sources.length + " players" : "unread"));
+			if (band && sources) {
+				dumpExit("finished with band " + band.length + " columns and souls by source " + sources.length + " players");
+			} else {
+				dumpExit("finished with fault " + (graphFault || "none") + " (band " +
+					(band ? band.length + " columns" : "unread") + ", souls by source " +
+					(sources ? sources.length + " players" : "unread") + ")");
+			}
+		}
+
+		passBand(match, state, function (band, fault) {
+			if (state.cancelled) { if (graphState === state) graphState = null; return; }
+			// No tooltip at all is not a band-shaped fault: every column will answer the same way, so the twelve picks the
+			// souls by source would make are a second and a half of hovers that cannot work. Failed *pairings* still go on
+			// to the sources, because a graph that will not name its two teams can still give one player's buckets.
+			if (!band && fault === "notooltip") {
+				say("the souls by source are skipped too: the graph tooltip could not be read at all");
+				finish(null, null);
+				return;
+			}
+			passSources(match, state, function (sources) { finish(band, sources); });
+		});
+	}
+
+	// The key a board is sent under: the match and the roster, because a board is a fact about this match as this screen
+	// drew it. A new match is a new id, so a new key — which is why re-arming cannot re-send the last one.
+	function boardKey(match) {
+		return match.id + ":" + match.teams[0].rows.length + "/" + match.teams[1].rows.length;
+	}
+
+	function boardId() {
+		var board = null;
+		try { board = $.PS2DBoard || null; } catch (e) { return ""; }
+		return board && board.id ? String(board.id) : "";
+	}
+
+	// ================================ WAKING FOR THE NEXT MATCH ================================
+	//
+	// THE BUG THIS EXISTS FOR, from the second real session (2026-12-17). The post-game page is RE-USED between matches and
+	// Panorama does not re-execute this script for the next one, so the arm at the bottom of this file runs once per
+	// session. The log shows it exactly: the layout loaded at 00:59:25 and the reader worked for match 155574694; the next
+	// match ended at 01:38:51 and was pressed at 01:39:18, and THIS FILE PRINTED NOTHING AT ALL — not even its start line
+	// — so that press carried `g 0 chars` and the page fell through to the box for a board the screen had every number
+	// for. Nothing else in this file could fix that: a reader that never runs cannot be asked for anything.
+	//
+	// THE SHAPE IS pak11's (mods/detailed-postgame: `CitadelMatchDetailsUpdated`, a `CitadelPostGameSelectScreenIndex`
+	// page event, and one look a second at `PageVisible`), and its reason is in that board's notes: reopening a match that
+	// is already loaded raises NO event, so a visibility look is not a fallback for the events — on that path it is the
+	// only thing that works. Neither is allowed to be a precondition for the other.
+	function pageVisible() {
+		var panel = page();
+		if (!ok(panel)) return false;
+		try { return !!panel.BHasClass("PageVisible"); } catch (e) { return false; }
+	}
+
+	// One wake at a time: any chain already looking is cancelled first, because two chains would double every read and
+	// the graphs and the tooltip are single-surface — two readers would fight over the same hover.
+	function wake(cause, id) {
+		var text = String(id === undefined || id === null ? "" : id);
+		if (/^[1-9]\d{5,19}$/.test(text)) named = text;
+		lastWake = Date.now();
+		// A page show: the dumps are due again, and the 400-line cap is this show's, not the session's. A session cap would
+		// silence the diagnostic after two shows — which is the opposite of "a handful of times" — so each show gets its
+		// own room; delete `dumpedLines = 0` if a hard session cap is wanted instead.
+		dumped = { root: false, tooltip: false, canvas: false, switch: false, replay: false, switchPage: false, switchRows: false, pressed: false };
+		dumpedLines = 0;
+		if (watchTimer) { $.CancelScheduled(watchTimer); watchTimer = null; }
+		// THE GRAPHS ARE ONE SURFACE. A wake can land in the middle of a pass — the previous match's columns are being
+		// hovered while the engine says the next match is up — and two passes stepping at once would fight over the same
+		// tooltip, each reading the other's column. The old pass is cancelled and its hover released; the new match starts
+		// its own, which it has to anyway because a pass is per match.
+		if (graphState) {
+			graphState.cancelled = true;
+			graphState = null;
+			unhover();
+		}
+		say("waking for match " + (named || "unnamed") + " (" + cause + ")");
+		attempt(TRIES);
+	}
+
+	// The screen pick is a PANEL event on the post-game page, not an unhandled one (pak11 registers it this way, live), so
+	// it is registered the way that works and re-registered if the page panel is ever replaced.
+	var hookedOn = null;
+	function hook(panel) {
+		if (!ok(panel) || panel === hookedOn) return;
+		hookedOn = panel;
+		try {
+			$.RegisterEventHandler("CitadelPostGameSelectScreenIndex", panel, function () { wake("screen-pick"); });
+		} catch (e) {
+			say("the screen-pick event is not available here: " + e);
+		}
+	}
+
+	// THE SCOREBOARD IS FOUND ONCE PER PAGE. Every look above did a FindChildTraverse, and Valve's own Panorama
+	// performance notes name uncached DOM traversal as one of the ways a UI degrades over a long session (their CS2
+	// issue also names event-handler accumulation and heavy blur). A cached panel that goes invalid is the signal to
+	// look again — the same rule the HUD script's label follows.
+	function scoreboardFor(panel) {
+		if (ok(scoreCache)) return scoreCache;
+		scoreCache = ok(panel) ? panel.FindChildTraverse("Scoreboard") : null;
+		return scoreCache;
+	}
+
+	function idle() {
+		var panel = page();
+		hook(panel);
+		// The replay probe lives here rather than on a pass: the footer exists whether or not a graph was ever read, and
+		// this retries on the idle cadence until the footer is built, then never again (once per page show).
+		dumpReplay();
+		var up = pageVisible();
+		/* IN A MATCH THIS MUST COST NOTHING WORTH MEASURING, AND IT USED TO COST ONE LOOK A SECOND FOR EVER. A two-hour
+		   session read a boolean 7 200 times for a page nobody was looking at. Hidden now backs off to one look every
+		   3 s — still well inside the 6 s the page waits for a board before it asks the box (`GAME_FIRST_MS`), so the
+		   next match is never missed, and the engine's own wake-up events stay the fast path when they fire. */
+		idleTimer = $.Schedule(up ? IDLE_S : IDLE_HIDDEN_S, idle);
+		if (!up) { visible = false; return; }
+		if (!visible) {
+			visible = true;
+			wake("visible");
+			return;
+		}
+		if (watchTimer || (Date.now() - lastWake) < IDLE_WAKE_MS) return;
+		// Up, and nothing looking: walk once, and arm again if the match on screen is not the one in the global. This is
+		// the path with no event at all (a loaded match reopened), and the throttle is what keeps it from being a poll.
+		var scoreboard = scoreboardFor(panel);
+		var match = ok(scoreboard) ? readMatch(scoreboard) : null;
+		if (!match) return;
+		if (sent[boardKey(match)] && boardId() === String(match.id)) return;
+		wake("visible-check");
+	}
+
+	// THE TWO ENGINE WAKE-UPS, each in its own try: a throw inside a try kills everything after it in the block, so one
+	// registration must never share a try with another, nor with anything that matters.
+	try {
+		$.RegisterForUnhandledEvent("CitadelMatchDetailsUpdated", function (a, b) {
+			wake("CitadelMatchDetailsUpdated", a !== undefined && a !== null ? a : b);
+		});
+	} catch (e) {
+		say("the match-updated event is not available here: " + e);
+	}
+	try {
+		$.RegisterForUnhandledEvent("CitadelPostGameSelectScreenIndex", function (a) {
+			wake("CitadelPostGameSelectScreenIndex", a);
+		});
+	} catch (e) {
+		say("the screen-pick event is not an unhandled event here: " + e);
 	}
 
 	// The board is ready when both teams parse and the match names itself. One signature per match and roster, so a
@@ -266,13 +1403,20 @@ var N2D = (function () {
 		if (ok(scoreboard)) {
 			var match = readMatch(scoreboard);
 			if (match) {
-				var key = match.id + ":" + match.teams[0].rows.length + "/" + match.teams[1].rows.length;
-				if (!sent[key]) {
+				var key = boardKey(match);
+				// SENT ONCE PER MATCH, AND THE KEY NAMES THE MATCH: a new match is a new id, so a new key, so it is never
+				// blocked by the last one. What the key cannot see is the global: `$.PS2DBoard` holds one board, so opening
+				// a match that was read an hour ago sets `sent` for it and leaves the global holding somebody else's
+				// board — after which no URL could ever carry it again. So the guard is "this board is already where the
+				// payload reads it", not "this match was read once": the duplicate it exists to stop is a second send of
+				// the same board, and that is still stopped.
+				if (!sent[key] || boardId() !== String(match.id)) {
 					sent[key] = 1;
 					say("the board is readable: match " + match.id + ", " +
 						(match.teams[0].rows.length + match.teams[1].rows.length) + " rows, " +
 						Math.floor(match.duration / 60) + " min");
 					send(match.id, document(match));
+					readGraphs(match);   // the band and the souls by source, a second pass; empty when unreadable
 				}
 				return;
 			}
@@ -285,7 +1429,10 @@ var N2D = (function () {
 	}
 
 	say("waiting for the scoreboard to fill" + (named ? " (the engine named match " + named + ")" : ""));
+	visible = pageVisible();   // read once, so the first real transition is what wakes this, not the state it starts in
 	attempt(TRIES);
+	hook(page());
+	idleTimer = $.Schedule(IDLE_S, idle);
 
-	return { attempt: function () { attempt(TRIES); } };
+	return { attempt: function () { wake("attempt() from the page"); } };
 })();
