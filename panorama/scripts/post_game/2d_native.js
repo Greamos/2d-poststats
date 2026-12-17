@@ -1213,6 +1213,13 @@ var N2D = (function () {
 		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
 		var totals = [match.teams[0].totals.stats.souls, match.teams[1].totals.stats.souls];
 		var last = cols.length - 1, prev = "", pairs = [], final = null, sawRows = -1;
+		/* THE CLOCK IS WHAT CHANGES PER COLUMN, NOT THE VALUES. Measured 2026-12-17 17:20: forty columns took ten
+		   seconds, and `runList` allows eight frame attempts a step — so the columns that cost the full wait are the ones
+		   whose numbers are IDENTICAL to the previous column's, which on a flat stretch of the curve is most of them: the
+		   whole signature repeats, the step keeps saying "not yet", and it burns every attempt before accepting the read
+		   it already had. The tooltip's clock (`52:44`) is different at every column, so that is the change worth
+		   waiting for; the values are allowed to repeat because the match's are. */
+		var prevTime = -1;
 		graphFault = "";
 		lastRows = -1;
 		saidOnce = {};
@@ -1269,7 +1276,7 @@ var N2D = (function () {
 						}
 						return null;
 					}
-					if (tip.sig === prev && tries < FRAME_TRIES) return null;
+					if (tip.time === prevTime && tries < FRAME_TRIES) return null;
 					// WHATEVER SHAPE IT HAS, NAMED BEFORE IT IS SUMMED. A row is placed by its colour first; a tooltip whose
 					// rows carry names is placed by those; two rows and nothing to name them by are paired against the
 					// totals, as the team view always was. A row that names nobody drops the column — never a guess.
@@ -1288,6 +1295,7 @@ var N2D = (function () {
 				},
 				take: function (got) {
 					prev = got.sig;
+					if (tip.time !== undefined && tip.time >= 0) prevTime = tip.time;
 					seen.kept++;
 					seen.how[got.how] = (seen.how[got.how] || 0) + 1;
 					if (!seen.few || got.rows < seen.few) seen.few = got.rows;
@@ -1322,11 +1330,12 @@ var N2D = (function () {
 					}
 					return null;
 				}
-				if (tip.sig === prev && tries < FRAME_TRIES) return null;
+				if (tip.time === prevTime && tries < FRAME_TRIES) return null;
 				return tip;
 			},
 			take: function (tip) {
 				prev = tip.sig;
+				if (tip.time !== undefined && tip.time >= 0) prevTime = tip.time;
 				sawRows = tip.rows.length;
 				lastRows = tip.rows.length;
 				// The first row count of the pass is the reader's own view, and it is what the restore goes back to.
