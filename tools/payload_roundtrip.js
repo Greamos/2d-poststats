@@ -926,14 +926,18 @@ function main() {
     console.log("");
   }
 
-  // 13. THE BAND GATE, DRIVEN. `teamOfName`/`pairFromPlayers`/`columnPair` are the fix for "the band is voided because the
-  //     tooltip did not have two rows": they are extracted from `2d_native.js` and run against the shapes this client
-  //     actually produces — one row per player — and against the ones that must still be refused.
+  // 13. THE BAND GATE, DRIVEN. `teamOfName`/`pairFromPlayers`/`columnTotals` are the fix for "the band is voided because
+  //     the tooltip did not have two rows": they are extracted from `2d_native.js` and run against the shapes this client
+  //     actually produces — one row per player — and against the ones that must still be refused. Slice 1 added a COLOUR
+  //     column: a map from `colourMapFor`'s shape, empty here, so these cases prove the text routes that remain for a
+  //     client whose rows carry names.
   {
     const reader = fs.readFileSync(path.join(__dirname, "..", "panorama", "scripts", "post_game", "2d_native.js"), "utf8");
     const code = [extractVar(reader, "TEAM_TOLERANCE"), extract(reader, "teamOfName"), extract(reader, "pairFromPlayers"),
-      extract(reader, "pairOf"), extract(reader, "columnPair")].join("\n\n");
-    const api = new Function(code + "\nreturn { teamOfName: teamOfName, pairFromPlayers: pairFromPlayers, pairOf: pairOf, columnPair: columnPair };")();
+      extract(reader, "pairOf"), extract(reader, "sumByColour"), extract(reader, "columnTotals")].join("\n\n");
+    const api = new Function(code + "\nreturn { teamOfName: teamOfName, pairFromPlayers: pairFromPlayers, pairOf: pairOf, columnTotals: columnTotals };")();
+    // No colour was readable: the map names nobody, which is the client whose rows carry text.
+    const noColours = { by: {}, named: 0, total: 6, twins: 0, bare: 6 };
 
     const board = { teams: [
       { rows: [{ personaname: "Ann" }, { personaname: "Bob" }, { personaname: "Cy" }] },
@@ -951,8 +955,10 @@ function main() {
     // THE SHAPE THE CLIENT DRAWS: one row per player, summed per team.
     const playerShape = tip([{ name: "Bob", value: 60000 }, { name: "Cy", value: 40000 }, { name: "Dee", value: 90000 }]);
     assert.deepStrictEqual(api.pairFromPlayers(playerShape, board), [100000, 90000]);
-    assert.deepStrictEqual(api.columnPair(playerShape, board, totals, true), [100000, 90000],
+    assert.deepStrictEqual(api.columnTotals(playerShape, noColours, board, totals, true).pair, [100000, 90000],
       "the last column's sums are the totals, so the graph is this match's");
+    assert.strictEqual(api.columnTotals(playerShape, noColours, board, totals, true).how, "names",
+      "and the route that answered is kept, so the log can name it");
     console.log("dump: the band gate");
     console.log("  ok  a player per row is summed per team: 5 rows are as good as the two-row team shape");
 
@@ -961,13 +967,166 @@ function main() {
       "a row that names nobody voids the column");
     assert.strictEqual(api.pairFromPlayers(tip([{ name: "Bob", value: 10 }, { name: "Bob", value: 20 }]), board), null,
       "the same name twice voids it");
-    assert.strictEqual(api.columnPair(playerShape, board, [200000, 20000], true), null,
+    assert.strictEqual(api.columnTotals(playerShape, noColours, board, [200000, 20000], true).pair, null,
       "sums that are wildly off the totals are refused, not written");
-    assert.deepStrictEqual(api.columnPair(playerShape, board, [200000, 20000], false), [100000, 90000],
+    assert.deepStrictEqual(api.columnTotals(playerShape, noColours, board, [200000, 20000], false).pair, [100000, 90000],
       "but a middle column is not checked against the totals, because mid-match they are not the totals");
-    assert.deepStrictEqual(api.columnPair(tip([{ name: "Amber", value: 100000 }, { name: "Sapphire", value: 90000 }]), board,
-      totals, true), [100000, 90000], "the two-row team shape still pairs, as the fast path");
+    assert.strictEqual(api.columnTotals(playerShape, noColours, board, [200000, 20000], true).why, "totals",
+      "an identification that fails says it was the totals, not a column shape");
+    assert.deepStrictEqual(api.columnTotals(tip([{ name: "Amber", value: 100000 }, { name: "Sapphire", value: 90000 }]),
+      noColours, board, totals, true).pair, [100000, 90000], "the two-row team shape still pairs, as the fast path");
     console.log("  ok  an unattributable name, a repeated name and a wrong column are voided; the two-row pairing still wins");
+    console.log("");
+  }
+
+  // 14. THE TOOLTIP WALKER, DRIVEN, against the shape the client itself dumped on 2026-12-17 15:26: no row class, no
+  //     `.ValueLabel`, no `.MatchTime`, no heroid — a row is `#ColorBar`, `#HeroImage`, value, percent, and the clock row
+  //     holds one text. These are the slices that decide whether the band can add up at all, so they are run against fakes
+  //     of exactly that tree rather than proved by grepping for the names.
+  {
+    const reader = fs.readFileSync(path.join(__dirname, "..", "panorama", "scripts", "post_game", "2d_native.js"), "utf8");
+    const code = [extractVar(reader, "TIP_CONTENTS"), extractVar(reader, "TIP_BAR"), extractVar(reader, "TIP_HERO"),
+      extractVar(reader, "TEAM_TOLERANCE"), extractVar(reader, "tipFault"), extractVar(reader, "tipUse"),
+      extractVar(reader, "colourCache"),
+      "function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }",
+      "function num(text) { var n = parseInt(String(text === undefined || text === null ? \"\" : text).replace(/[^0-9-]/g, \"\"), 10); return isFinite(n) ? n : 0; }",
+      "function typeOf(panel) { try { return String(panel.paneltype || \"?\"); } catch (e) { return \"?\"; } }",
+      "function idOf(panel) { try { return String(panel.id === undefined || panel.id === null ? \"\" : panel.id); } catch (e) { return \"\"; } }",
+      extract(reader, "secs"), extract(reader, "inlineColour"), extract(reader, "swatchColour"), extract(reader, "barColour"),
+      extract(reader, "heroOf"),
+      extract(reader, "textsOf"), extract(reader, "tipRow"), extract(reader, "isRow"), extract(reader, "tipStructure"),
+      extract(reader, "tipRows"), extract(reader, "readTip"), extract(reader, "colourMapFor"), extract(reader, "playerOf"),
+      extract(reader, "sumByColour"), extract(reader, "columnTotals"), extract(reader, "teamOfName"),
+      extract(reader, "pairFromPlayers"), extract(reader, "pairOf")].join("\n\n");
+    let openTip = null;
+    const tokens = () => {
+      const out = [];
+      (function walk(panel) {
+        if (!panel || panel.visible === false) return;
+        if (panel.paneltype === "Label") {
+          const text = String(panel.text || "").replace(/\s+/g, " ").trim();
+          if (text) out.push(text);
+        }
+        for (const kid of panel.Children()) walk(kid);
+      })(openTip);
+      return out;
+    };
+    const api = new Function("tooltip", "tipTokens", "say", "DUMP",
+      code + "\nreturn { tipStructure, readTip, colourMapFor, playerOf, columnTotals, fault: function () { return tipFault; }," +
+        " use: function () { return tipUse; } };")(
+      () => openTip, tokens, () => {}, false);
+
+    // A fake panel of the dumped shape: id, optional text, optional inline colour, children, and the two calls the walker
+    // makes on it. A Label is a paneltype, as Panorama has it; nothing else is typed.
+    const fake = (spec) => ({
+      id: spec.id || "",
+      paneltype: spec.label ? "Label" : "Panel",
+      text: spec.text,
+      visible: spec.visible === undefined ? true : spec.visible,
+      style: { backgroundColor: spec.colour || "" },
+      heroid: spec.heroid,
+      IsValid: () => true,
+      Children: () => spec.children || [],
+      FindChildTraverse: (target) => {
+        for (const kid of spec.children || []) {
+          if (kid.id === target) return kid;
+          const deep = kid.FindChildTraverse(target);
+          if (deep) return deep;
+        }
+        return null;
+      }
+    });
+    const text = (word) => fake({ label: true, text: word });
+    const bar = (colour) => fake({ id: "ColorBar", colour: colour });
+    const hero = (id) => fake({ id: "HeroImage", heroid: id });
+    const playerRow = (colour, value, pct) => fake({ children: [bar(colour), hero(0), text(value), text(pct)] });
+    const clockRow = (word) => fake({ children: [text(word)] });
+    const tooltipOf = (kids) => fake({ id: "PostGameGraphTooltip",
+      children: [fake({ id: "TopArrow", children: [fake({ id: "LeftArrow" }),
+        fake({ id: "Contents", children: kids })] })] });
+
+    const RED = "RGB(194, 46, 46)", BLUE = "RGB(46, 92, 194)", GREEN = "RGB(1, 2, 3)";
+    openTip = tooltipOf([clockRow("52:44"), playerRow(RED, "75,378", "10%"), playerRow(BLUE, "74,531", "10%"),
+      playerRow(GREEN, "50,195", "7%")]);
+    const read = api.readTip();
+    assert.ok(read, "the walker must read the client's own shape: " + api.fault());
+    assert.strictEqual(read.time, 52 * 60 + 44, "the clock comes from the clock row, which is one text");
+    assert.deepStrictEqual(read.rows.map((row) => row.value), [75378, 74531, 50195], "value from each row's first number");
+    assert.deepStrictEqual(read.rows.map((row) => row.pct), [10, 10, 7]);
+    assert.deepStrictEqual(read.rows.map((row) => row.color), [RED, BLUE, GREEN], "the colour is the row's identity");
+    assert.strictEqual(read.rows[0].name, "", "and there is no name to read: that absence is §46");
+    assert.strictEqual(api.use().structure, 1, "the structural reader answered, and the pass can say so");
+    console.log("dump: the tooltip walker");
+    console.log("  ok  3 rows read from the dumped shape with their colours, 52:44 from the clock row, no name invented");
+
+    // THE COLOUR MAP, from the scoreboard rows `readRow` now records a colour on.
+    const match = { id: "155574694", teams: [
+      { rows: [{ colour: RED, personaname: "a" }, { colour: BLUE, personaname: "b" }], totals: { stats: { souls: 200000 } } },
+      { rows: [{ colour: GREEN, personaname: "c" }], totals: { stats: { souls: 100000 } } }
+    ] };
+    const map = api.colourMapFor(match);
+    assert.strictEqual(map.named, 3, "three colours named from three scoreboard rows");
+    assert.deepStrictEqual([map.by[RED].team, map.by[BLUE].team, map.by[GREEN].team], [0, 0, 1],
+      "and each colour carries the team its own scoreboard row sits on");
+    const totals = [200000, 100000];
+    const column = api.columnTotals(read, map, match, totals, false);
+    assert.deepStrictEqual(column.pair, [75378 + 74531, 50195], "the column is summed through those players' teams");
+    assert.strictEqual(column.how, "colours");
+    console.log("  ok  colours -> players -> teams, once per match, and a column adds up through them");
+
+    // THE OMISSION THAT BROKE THE OLD PARSE: a player on zero is not in the tooltip at all.
+    openTip = tooltipOf([clockRow("10:00"), playerRow(RED, "2,000", "100%")]);
+    assert.deepStrictEqual(api.columnTotals(api.readTip(), map, match, totals, false).pair, [2000, 0],
+      "one row is a whole column: the others are zero and left out");
+
+    // AND THE REFUSALS, each with the reason the pass will quote.
+    openTip = tooltipOf([clockRow("39:33"), playerRow(RED, "1,000", "50%"), playerRow("RGB(9, 9, 9)", "1,000", "50%")]);
+    const stranger = api.columnTotals(api.readTip(), map, match, totals, false);
+    assert.strictEqual(stranger.pair, null, "a colour no player has drops the column");
+    assert.strictEqual(stranger.why, "colour");
+    const twins = api.colourMapFor({ id: "2", teams: [{ rows: [{ colour: RED }, { colour: RED }], totals: {} },
+      { rows: [{ colour: BLUE }], totals: {} }] });
+    assert.strictEqual(twins.by[RED].twin, true, "two players on one colour are marked, not guessed between");
+    assert.strictEqual(api.columnTotals(read, twins, match, totals, false).pair, null, "and the column is dropped");
+    openTip = tooltipOf([clockRow("05:00"), playerRow(RED, "1,000", "100%"),
+      fake({ children: [bar(BLUE), hero(0), text("n/a")] })]);
+    assert.strictEqual(api.tipStructure(), null, "a row with no number is refused, never summed as zero");
+    assert.ok(/no number/.test(api.fault()), "and the reason is kept: " + api.fault());
+    console.log("  ok  an unknown colour, a shared colour and an unnumbered row all drop the read and say why");
+
+    // THE TEAM VIEW: two rows, names, no colours — the pair rule still answers, unchanged.
+    openTip = tooltipOf([clockRow("39:33"),
+      fake({ children: [text("The Amber Hand"), text("200,000"), text("(67%)")] }),
+      fake({ children: [text("The Hidden King"), text("100,000"), text("(33%)")] })]);
+    const teamRead = api.readTip();
+    assert.deepStrictEqual(teamRead.rows.map((row) => row.name), ["The Amber Hand", "The Hidden King"]);
+    const teamColumn = api.columnTotals(teamRead, map, match, totals, true);
+    assert.strictEqual(teamColumn.how, "pair", "no colours, so the pairing answers: " + teamColumn.how);
+    assert.deepStrictEqual(teamColumn.pair, totals);
+
+    // THE FALLBACK, and that the log can name it: a tooltip with no bar and no hero goes to the token parse.
+    openTip = fake({ id: "PostGameGraphTooltip", children: [text("27:51"), text("The Amber Hand"), text("171,451"),
+      text("(50%)"), text("The Hidden King"), text("170,982"), text("(50%)")] });
+    const textBefore = api.use().text;
+    const asTokens = api.readTip();
+    assert.strictEqual(asTokens.rows.length, 2, "the token parse still reads a client whose rows carry text");
+    assert.strictEqual(api.use().text, textBefore + 1, "and it is counted, so the pass says which reader answered");
+    assert.strictEqual(asTokens.rows[0].color, "", "its rows carry no colour, so they can only be paired by name");
+
+    // A PER-PLAYER TOOLTIP IS NAMED BY ITS COLOUR, then by the button that was pressed, and never by a sum.
+    const buckets = (colour) => tooltipOf([clockRow("52:44"), fake({ children: (colour ? [bar(colour)] : [])
+      .concat([text("Troopers"), text("500"), text("(50%)")]) })]);
+    const button = (colour) => fake({ children: [fake({ id: "PlayerColor", colour: colour })] });
+    openTip = buckets(BLUE);
+    assert.strictEqual(api.playerOf(api.readTip(), button(RED), map).slot, map.by[BLUE].slot,
+      "the row's own colour wins over the button's");
+    openTip = buckets("");
+    const byButton = api.playerOf(api.readTip(), button(BLUE), map);
+    assert.strictEqual(byButton.how, "the pressed player button's #PlayerColor", "a colourless tooltip is named by the pick");
+    assert.strictEqual(api.playerOf(api.readTip(), fake({ children: [] }), map), null,
+      "no colour anywhere names nobody, so the read is dropped");
+    assert.strictEqual(api.readTip().rows[0].name, "Troopers", "and a bucket row keeps its own text name");
+    console.log("  ok  a per-player tooltip is named by row colour, else the pressed button, never by a summed total");
     console.log("");
   }
 

@@ -86,6 +86,15 @@ var N2D = (function () {
 		return isFinite(n) ? n : 0;
 	}
 
+	// A FAULT IS SAID ONCE PER PASS. The graphs pass meets the same unreadable shape at every column of forty, and forty
+	// copies of one sentence is a log nobody reads; the first one, with the column it happened at, is the diagnosis.
+	function once(key, msg) {
+		if (saidOnce[key]) return false;
+		saidOnce[key] = 1;
+		say(msg);
+		return true;
+	}
+
 	// The page this script was included into. The context panel is usually the page root, but walking for the
 	// paneltype costs nothing and cannot be wrong — the board's own lookup does the same thing for the same reason.
 	function page() {
@@ -154,6 +163,17 @@ var N2D = (function () {
 				personaname = String(name.text === undefined || name.text === null ? "" : name.text);
 			}
 		} catch (e) { account = ""; personaname = ""; }
+		// THE PLAYER'S COLOUR, AND IT IS THE ONLY NAME A GRAPH TOOLTIP ROW HAS. A tooltip row is a #ColorBar colour, a
+		// #HeroImage with no heroid and two numbers (FINDINGS.md §46; the client's own dump of 2026-12-17 15:26), so the
+		// colour is the identity the band and the souls by source are summed by — and the scoreboard row carries the same
+		// swatch, beside the team this row already knows it belongs to. Read HERE, where the row's own panels are read,
+		// rather than from another function reaching into the tree. Absent is empty and drops nothing: it only means this
+		// player cannot be named by colour.
+		var colour = "";
+		try {
+			var swatch = row.FindChildTraverse("PlayerColor");
+			if (ok(swatch)) colour = String(swatch.style.backgroundColor || "").toUpperCase();
+		} catch (e) { colour = ""; }
 		return {
 			stats: one,
 			hero: num(extra(0)),
@@ -165,6 +185,7 @@ var N2D = (function () {
 			taken: num(extra(6)),
 			account: account,
 			personaname: personaname,
+			colour: colour,
 			mvp: row.BHasClass("MVP_Rank1") ? 1 : row.BHasClass("MVP_Rank2") ? 2 : row.BHasClass("MVP_Rank3") ? 3 : 0,
 			totals: row.BHasClass("TotalsRow")
 		};
@@ -313,6 +334,15 @@ var N2D = (function () {
 	var FRAME_TRIES = 8;         // a tooltip fills a frame or two after its hover; eight frames unanswered is a miss
 	var TEAM_TOLERANCE = 0.005;  // the graph's last column can differ from the totals row by a few souls (live: 1 in 171,451)
 	var SHOWN_CLASS = "TooltipVisible";
+	// THE TOOLTIP'S SHAPE, from the client's own dump of 2026-12-17 15:26 (FINDINGS.md §46). It has NO row class, NO
+	// `.ValueLabel` and NO `.MatchTime`: every node under `Contents` is unnamed but for the container ids, so a row is
+	// identified by what it is MADE OF — a container holding a #ColorBar and a #HeroImage, then its texts — and the clock
+	// row is the one whose only child is a clock. The stock reference (`pg_board.js`) keys on `.Row`/`.ValueLabel`, which
+	// another client may still draw; so the token parse below stays, as the fallback, and the log says which reader
+	// answered. Nothing here may assume twelve rows: a player on zero is left out of the tooltip entirely.
+	var TIP_CONTENTS = "Contents";   // the tooltip's own container for the rows, straight from the dump
+	var TIP_BAR = "ColorBar";        // the player's colour, inline: the identity a row carries
+	var TIP_HERO = "HeroImage";      // the hero art; `heroid` is absent on this client, so it is a bonus, never the identity
 	// [localization token, English label, the id seen live on client 6864] — the ids are the engine's and may move, so the
 	// label is asked for first and this is only the answer when the dropdown cannot be read.
 	var TYPE_SOULS = ["#Citadel_GraphType_NetWorth", "Souls Collected", 0];
@@ -664,6 +694,21 @@ var N2D = (function () {
 
 	var hovered = null;
 	var tipCache = null;
+	// WHICH READER ANSWERED, AND WHY THE OTHER ONE COULD NOT. `tipUse` counts the columns each reader read in the pass
+	// that is running, `tipFault` is the structural walk's reason for giving up, and `saidOnce` is what a pass has already
+	// said — a per-column fault is ONE sentence in the log, not fourteen.
+	var tipFault = "";
+	var tipUse = { structure: 0, text: 0 };
+	var saidOnce = {};
+	var colourCache = null;      // the colour -> player map, and the match it was built for: built once, reused per column
+
+	// "structure 12, the token parse 0", or "nothing" when neither answered — the phrase both passes end their line with.
+	function readersWord() {
+		var out = [];
+		if (tipUse.structure) out.push("structure " + tipUse.structure);
+		if (tipUse.text) out.push("the token parse " + tipUse.text);
+		return out.length ? out.join(", ") : "nothing";
+	}
 	var graphFault = "";         // why the band pass gave up, if it did: "notooltip", "rows" or "pairing"
 	var lastRows = -1;           // the last tooltip row count this pass actually saw: 2 means the team view
 	var graphState = null;       // the graphs pass that is running, so a wake can cancel it; see wake()
@@ -730,6 +775,10 @@ var N2D = (function () {
 	}
 
 	// "27:51 | The Amber Hand | 171,451 | (50%) | The Hidden King | 170,982 | (50%)" -> two rows.
+	// THE FALLBACK, KEPT FOR A CLIENT WHOSE ROWS CARRY TEXT — and one that misaligns on this one: a row here has no name,
+	// so (name, value, percent) triples turn a 12-row tooltip into 8 wrong ones (§46, log of 2026-12-17 15:26). `readTip`
+	// asks the structural walk first and only comes here when it cannot answer; every row carries `hero` and `color` EMPTY
+	// so both readers hand the callers one shape.
 	// The stock tooltip is a clock, then (name, value, percent) per row, and one lone trailing number when the rows do not
 	// add up to the total (which is how souls by source counts a player's souls). Anything else is not a tooltip this file
 	// can read, and reads as no tooltip rather than as a partial one. `sig` is the freshness test: a hovered column must
@@ -747,8 +796,147 @@ var N2D = (function () {
 		if (rest.length % 3 === 1) total = rest.pop();
 		if (rest.length % 3 !== 0 || !rest.length) return null;
 		var rows = [];
-		for (var i = 0; i < rest.length; i += 3) rows.push({ name: rest[i], value: num(rest[i + 1]) });
-		return { rows: rows, total: total === null ? null : num(total), sig: tokens.join("|") };
+		for (var i = 0; i < rest.length; i += 3) {
+			rows.push({ name: rest[i], value: num(rest[i + 1]), hero: 0, color: "", pct: null });
+		}
+		return { time: secs(tokens[at]), rows: rows, total: total === null ? null : num(total), sig: tokens.join("|") };
+	}
+
+	// "27:51" -> 1671, or -1 when it is not a clock.
+	function secs(text) {
+		var hit = /(\d+):(\d\d)/.exec(String(text === undefined || text === null ? "" : text).replace(/\s+/g, " "));
+		return hit ? Number(hit[1]) * 60 + Number(hit[2]) : -1;
+	}
+
+	// A panel's own inline background-color, upper-cased: "" when it has none. `String(style.backgroundColor)` round-trips
+	// on this engine — the sibling board keys its whole colour map on exactly this read — so a colour taken from a tooltip
+	// row and a colour taken from a scoreboard swatch are comparable strings.
+	function inlineColour(panel) {
+		if (!ok(panel)) return "";
+		try { return String(panel.style.backgroundColor || "").toUpperCase(); } catch (e) { return ""; }
+	}
+
+	// A player's colour where it is a swatch: the scoreboard row's `#PlayerColor`, or a graph player button's — the panel
+	// `pg_board.js` builds its map from (live on clients 6861/6864).
+	function swatchColour(panel) {
+		return inlineColour(ok(panel) ? panel.FindChildTraverse("PlayerColor") : null);
+	}
+
+	// And where it is a bar: the tooltip row's `#ColorBar`.
+	function barColour(panel) {
+		return inlineColour(ok(panel) ? panel.FindChildTraverse(TIP_BAR) : null);
+	}
+
+	// The row's `#HeroImage` hero, 0 when it has none — which on this client it never has (§46: no heroid).
+	function heroOf(panel) {
+		var image = ok(panel) ? panel.FindChildTraverse(TIP_HERO) : null;
+		if (!ok(image)) return 0;
+		try { return Number(image.heroid) || 0; } catch (e) { return 0; }
+	}
+
+	// A tooltip row's own texts, whitespace collapsed: the value, the percent, and — on the graphs that name their rows — a
+	// name. Order is the engine's: name first where there is one, then the number, then "(10%)".
+	function textsOf(panel) {
+		var out = [], kids = ok(panel) && panel.Children ? panel.Children() : [];
+		for (var i = 0; i < kids.length; i++) {
+			if (typeOf(kids[i]) !== "Label") continue;
+			var text = "";
+			try { text = String(kids[i].text === undefined || kids[i].text === null ? "" : kids[i].text); } catch (e) { text = ""; }
+			text = text.replace(/\s+/g, " ").replace(/^ | $/g, "");
+			if (text) out.push(text);
+		}
+		return out;
+	}
+
+	// ONE ROW: {name, hero, color, value, pct}, or null when the row says nothing this file can use.
+	// The value is the LAST non-percent text and the percent is the text with a "%" in it, so the shape is decided by what
+	// the texts are rather than by how many there are — which is what lets the same walk read a player row (two texts) and
+	// a named row (three) without a class name to tell them apart.
+	function tipRow(panel) {
+		var texts = textsOf(panel), value = null, pct = null, name = "", i;
+		for (i = 0; i < texts.length; i++) {
+			if (texts[i].indexOf("%") >= 0) { pct = Math.abs(num(texts[i])); continue; }
+			if (/^\d+:\d\d$/.test(texts[i])) continue;             // a clock inside a row is the column's time
+			if (/^[-+]?[\d.,\s]+$/.test(texts[i])) value = num(texts[i]);
+			else if (!name) name = texts[i];
+		}
+		// A value that arrives after the name (name, value, percent) leaves `value` as the last number, which is the one
+		// wanted; a row that is a name and a percent only has no number, and is not a series row.
+		if (value === null) return null;
+		return { name: name, hero: heroOf(panel), color: barColour(panel), value: value, pct: pct === null ? 0 : pct };
+	}
+
+	// A CONTAINER IS A ROW WHEN IT IS MADE OF A BAR AND A HERO — the only mark this client gives a row (§46 dump: every
+	// player row is `#ColorBar`, `#HeroImage`, value, percent, in that order, and the containers themselves carry no
+	// class). A client that names its rows in text still has the bar and the hero, so this finds those rows too.
+	function isRow(panel) {
+		if (!ok(panel)) return false;
+		var kids = panel.Children ? panel.Children() : [], bar = false, hero = false;
+		for (var i = 0; i < kids.length; i++) {
+			var id = idOf(kids[i]);
+			if (id === TIP_BAR) bar = true;
+			else if (id === TIP_HERO) hero = true;
+		}
+		return bar || hero;
+	}
+
+	// THE TOOLTIP, READ BY ITS STRUCTURE -> { time, rows, sig } or null, with `tipFault` saying why not.
+	// The rows live under `Contents`; the clock row is the first child that holds one clock-shaped text. A row whose texts
+	// do not resolve to a number is refused WHOLE rather than dropped — a sum with a player silently missing is a lead
+	// that never happened — and the refusal is logged so the shape can be fixed rather than guessed at.
+	function tipStructure() {
+		var tip = tooltip();
+		if (!ok(tip)) { tipFault = "there is no tooltip panel"; return null; }
+		try { if (tip.visible === false) { tipFault = "the tooltip is not visible"; return null; } } catch (e) { /* drawn */ }
+		var contents = tip.FindChildTraverse(TIP_CONTENTS);
+		var root = ok(contents) ? contents : tip;
+		var time = -1, rows = [], i;
+		function walk(panel, depth) {
+			if (!ok(panel) || depth > 8) return;
+			try { if (panel.visible === false) return; } catch (e) { /* drawn */ }
+			var kids = panel.Children ? panel.Children() : [];
+			// the clock row: one child, and that child is a clock
+			if (kids.length === 1 && typeOf(kids[0]) === "Label") {
+				var only = textsOf(panel)[0] || "";
+				if (secs(only) >= 0 && time < 0) { time = secs(only); return; }
+			}
+			if (isRow(panel)) {
+				rows.push(tipRow(panel));
+				return;
+			}
+			for (var k = 0; k < kids.length; k++) walk(kids[k], depth + 1);
+		}
+		walk(root, 0);
+		if (time < 0) time = secs(tipTokens()[0] || "");
+		if (time < 0) { tipFault = "no clock in the tooltip"; return null; }
+		if (!rows.length) {
+			tipFault = "no row built of a #" + TIP_BAR + " or a #" + TIP_HERO + " under " +
+				(ok(contents) ? "#" + TIP_CONTENTS : "the tooltip");
+			return null;
+		}
+		for (i = 0; i < rows.length; i++) {
+			if (rows[i]) continue;
+			tipFault = "a row whose texts resolve to no number (" + rows.length + " row(s) found, " +
+				textsOf(root).join(" | ").slice(0, 120) + ")";
+			return null;
+		}
+		var sig = String(time);
+		for (i = 0; i < rows.length; i++) {
+			sig += "|" + (rows[i].color || "-") + ":" + (rows[i].hero || 0) + ":" + rows[i].name + ":" + rows[i].value;
+		}
+		return { time: time, rows: rows, sig: sig };
+	}
+
+	// WHICH READER ANSWERS. Structure first — the row shapes this client actually draws — and the token parse only when the
+	// walk cannot answer, because on this client the token parse is the one that misaligns. Both are counted per pass, so
+	// the log can say which one a press used instead of this file assuming it.
+	function readTip() {
+		tipFault = "";
+		var struct = tipStructure();
+		if (struct) { tipUse.structure++; return struct; }
+		var text = tipRows();
+		if (text) { tipUse.text++; return text; }
+		return null;
 	}
 
 	function hideTip() {
@@ -882,21 +1070,117 @@ var N2D = (function () {
 		return sums;
 	}
 
-	// BOTH SHAPES, ONE ANSWER. Two rows is the team view and pairs as it always did (the fast path, and the evidence that the
-	// graph is the right one). Anything else is summed per team. `checkTotals` is for the last column only, where the answer
-	// is known from the scoreboard: the graph is this match's souls graph when the sums are the two totals within the same
-	// tolerance a team tooltip is allowed — otherwise the lead would be invented from the wrong graph.
-	function columnPair(tip, match, totals, checkTotals) {
-		if (!tip || !tip.rows || !tip.rows.length) return null;
-		var pair = pairOf(tip, totals);
-		if (pair) return pair;
-		var sums = pairFromPlayers(tip, match);
-		if (!sums) return null;
-		if (checkTotals) {
-			var tolerance = Math.max(50, TEAM_TOLERANCE * (totals[0] + totals[1]));
-			if (Math.abs(sums[0] - totals[0]) + Math.abs(sums[1] - totals[1]) > tolerance) return null;
+	// ================================ WHO A COLOUR IS ================================
+	//
+	// THE IDENTITY THAT REPLACES SUM-MATCHING. A tooltip row names nobody (§46), so the dictionary has to come from the
+	// screen's own rows: every scoreboard row carries a `#PlayerColor` swatch whose inline background-color is the colour
+	// the graph draws, and that row already knows which team it is on. Built ONCE per match (the rows cannot change under a
+	// finished match) and reused for every column of every graph, so the twelve re-reads of the old passSources — and the
+	// sum it tried to match them by — have nothing left to do.
+	// A colour two players share names NEITHER: the entry is kept, marked `twin`, and any column that uses it is dropped
+	// rather than placed on a team, which is the one thing this file must never do.
+	function colourMapFor(match) {
+		var total = match.teams[0].rows.length + match.teams[1].rows.length;
+		if (colourCache && colourCache.id === String(match.id) && colourCache.total === total) return colourCache;
+		var one = { id: String(match.id), by: {}, named: 0, total: 0, twins: 0, bare: 0, source: "the scoreboard's own rows" };
+		for (var t = 0; t < 2; t++) {
+			for (var s = 0; s < match.teams[t].rows.length; s++) {
+				var row = match.teams[t].rows[s], colour = String(row.colour || "");
+				one.total++;
+				if (!colour) { one.bare++; continue; }
+				var had = one.by[colour];
+				if (had) {
+					if (!had.twin) one.twins++;
+					had.twin = true;
+					had.slot = -1;
+					continue;
+				}
+				one.by[colour] = { slot: t * 6 + s, team: t, name: String(row.personaname || ""), twin: false };
+				one.named++;
+			}
+		}
+		colourCache = one;
+		return one;
+	}
+
+	// ONE ROW, PLACED BY ITS COLOUR: {slot, team, name, how} or null. The colour in the row itself is the identity; a
+	// tooltip that carries one colour for all its rows is the next place it can be; and the button that was pressed for a
+	// per-player graph is the last — `pg_board.js` names players by that button's swatch, live on 6861/6864.
+	function playerOf(tip, button, map) {
+		var seen = {}, who = null, i;
+		if (tip && tip.rows) {
+			for (i = 0; i < tip.rows.length; i++) {
+				var colour = tip.rows[i].color;
+				if (!colour || seen[colour]) continue;
+				seen[colour] = 1;
+				var found = map.by[colour];
+				if (!found || found.twin) return null;                 // a colour nobody has, or two players on one: nobody
+				if (who && who.slot !== found.slot) return null;       // two players' colours in one column: not one player's graph
+				who = found;
+			}
+		}
+		if (who) return { slot: who.slot, team: who.team, name: who.name, how: "the row's #" + TIP_BAR };
+		var onTip = map.by[barColour(tip)];
+		if (onTip && !onTip.twin) return { slot: onTip.slot, team: onTip.team, name: onTip.name, how: "the tooltip's #" + TIP_BAR };
+		var onButton = map.by[swatchColour(button)];
+		if (onButton && !onButton.twin) {
+			return { slot: onButton.slot, team: onButton.team, name: onButton.name, how: "the pressed player button's #PlayerColor" };
+		}
+		return null;
+	}
+
+	// A COLUMN SUMMED THROUGH WHO ITS ROWS ARE: [team0, team1] or null. Every row must be a player the map names, and no
+	// player may appear twice — a column that cannot be read that way is dropped, never guessed at.
+	function sumByColour(tip, map) {
+		var sums = [0, 0], seen = {}, i;
+		for (i = 0; i < tip.rows.length; i++) {
+			var who = map.by[tip.rows[i].color];
+			if (!who || who.twin || seen[who.slot]) return null;
+			seen[who.slot] = 1;
+			sums[who.team] += tip.rows[i].value;
 		}
 		return sums;
+	}
+
+	// A COLUMN, AND WHICH SHAPE IT WAS: {pair, how, why, text}. `pair` null means the column is dropped and `why`/`text`
+	// say so in one sentence:
+	//   "colours" — every row carries a colour the scoreboard named: the value goes to that player's own team;
+	//   "pair"    — two rows and nothing to name them by: paired against the team totals, as the team view always was;
+	//   "names"   — the rows carry text names: the board's own names decide the team (kept for a client that names rows).
+	// `checkTotals` is the last column only, where the scoreboard knows the answer: the graph is this match's souls graph
+	// when the sums are the two totals within the same tolerance a team tooltip is allowed — otherwise the lead would be
+	// invented from the wrong graph.
+	function columnTotals(tip, map, match, totals, checkTotals) {
+		function no(why, text) { return { pair: null, how: "", why: why, text: text }; }
+		if (!tip || !tip.rows || !tip.rows.length) return no("empty", "no rows");
+		var withColour = 0, i;
+		for (i = 0; i < tip.rows.length; i++) if (tip.rows[i].color) withColour++;
+		if (withColour && withColour < tip.rows.length) {
+			return no("shape", "only " + withColour + " of " + tip.rows.length + " rows carry a colour, so the rows are half named");
+		}
+		var sums = null, how = "";
+		if (withColour) {
+			if (!map.named) return no("colour", "no player's colour could be read from the scoreboard, so no row can be named");
+			sums = sumByColour(tip, map);
+			if (!sums) return no("colour", "a colour on a row that names nobody on the scoreboard, or one player twice in a column");
+			how = "colours";
+		} else {
+			var pair = pairOf(tip, totals);
+			if (pair) { sums = pair; how = "pair"; }
+			else {
+				sums = pairFromPlayers(tip, match);
+				if (!sums) return no("names", tip.rows.length + " row(s) that neither pair with nor add up to the team totals");
+				how = "names";
+			}
+		}
+		if (checkTotals) {
+			var tolerance = Math.max(50, TEAM_TOLERANCE * (totals[0] + totals[1]));
+			if (Math.abs(sums[0] - totals[0]) + Math.abs(sums[1] - totals[1]) > tolerance) {
+				return no("totals", "sums to " + sums[0] + " / " + sums[1] + " against the " + totals[0] + " / " + totals[1] +
+					" the scoreboard's totals rows give");
+			}
+		}
+		return { pair: sums, how: how, why: "", text: "" };
 	}
 
 	// Which tooltip row is team 0. The graph's own last column equals the scoreboard's totals rows to within a soul or two,
@@ -916,6 +1200,9 @@ var N2D = (function () {
 
 	// The band: the souls graph in team mode, read at the last column first (that is the read the totals can be checked
 	// against) and then column by column left to right, so the field comes out in column order.
+	// EVERY COLUMN IS ONE TOOLTIP, and every row in it is a player named by COLOUR (§46). The two team numbers of a column
+	// are those players' values added up through the scoreboard's own team assignment — never a row count assumed, never a
+	// pair of rows guessed. A column with a colour that names nobody is dropped, and the pass says which and why once.
 	function passBand(match, state, onDone) {
 		var graphs = graphRoot(), cols = columns(graphs);
 		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
@@ -923,6 +1210,27 @@ var N2D = (function () {
 		var last = cols.length - 1, prev = "", pairs = [], final = null, sawRows = -1;
 		graphFault = "";
 		lastRows = -1;
+		saidOnce = {};
+		tipUse = { structure: 0, text: 0 };
+		var map = colourMapFor(match);
+		// WHAT THE PASS READ, for the one line it ends with: how many columns it kept, the spread of rows a column gave, and
+		// a count per reason for the ones it dropped. The reasons are counted, not repeated: forty columns of the same fault
+		// is one sentence and a number.
+		var seen = { kept: 0, few: 0, many: 0, how: { colours: 0, pair: 0, names: 0 } };
+		var dropped = {};
+		function tally(bag, key) { bag[key] = (bag[key] || 0) + 1; }
+		function reasons() {
+			var out = "", key;
+			for (key in dropped) {
+				if (!dropped.hasOwnProperty(key)) continue;
+				out += (out ? ", " : "") + key + " on " + dropped[key] + " column(s)";
+			}
+			return out;
+		}
+		if (!map.named) {
+			once("band:colour", "band: the scoreboard's rows carry no readable #PlayerColor on this client (" + map.bare + " of " +
+				map.total + " rows bare), so a tooltip row cannot be named by colour: the text parse answers, as it did before");
+		}
 
 		function step(index) {
 			var column = cols[index < 0 ? last : index];
@@ -935,7 +1243,7 @@ var N2D = (function () {
 						dumped.tooltip = true;
 						dumpTooltip(graphs);
 					}
-					var tip = tipRows(), giving = tries >= FRAME_TRIES;
+					var tip = readTip(), giving = tries >= FRAME_TRIES;
 					// DUMP 2b: the row count after the SwitchPage press, which is the only evidence that anything changed.
 					if (DUMP && dumped.switchPage && dumped.pressed && !dumped.switchRows && (tip || giving)) {
 						dumped.switchRows = true;
@@ -950,31 +1258,44 @@ var N2D = (function () {
 					if (!tip || !tip.rows.length) {
 						if (giving) {
 							graphFault = "notooltip";
-							say("band: " + where + " gave no parsable tooltip (" + tipTokens().join(" | ").slice(0, 200) + ")");
+							once("band:notooltip", "band: " + where + " gave no parsable tooltip (" +
+								(tipFault ? "the structural walk: " + tipFault + "; " : "") +
+								tipTokens().join(" | ").slice(0, 200) + ")");
 						}
 						return null;
 					}
 					if (tip.sig === prev && tries < FRAME_TRIES) return null;
-					// WHATEVER SHAPE IT HAS. Two rows pair as they always did; one row per player is summed per team; a row
-					// that names nobody voids the column rather than being placed on a team.
-					var pair = columnPair(tip, match, totals, index < 0);
-					if (!pair && giving) {
-						graphFault = "pairing";
-						say("band: " + where + " gave " + tip.rows.length + " row(s) that neither pair with nor add up to the " +
-							"team totals (" + tip.sig.slice(0, 200) + ")");
+					// WHATEVER SHAPE IT HAS, NAMED BEFORE IT IS SUMMED. A row is placed by its colour first; a tooltip whose
+					// rows carry names is placed by those; two rows and nothing to name them by are paired against the
+					// totals, as the team view always was. A row that names nobody drops the column — never a guess.
+					var got = columnTotals(tip, map, match, totals, index < 0);
+					if (!got.pair) {
+						if (giving) {
+							graphFault = got.why === "totals" ? "pairing" : got.why;
+							// "totals" is not a dropped column: it is the identification failing, i.e. this is not the souls
+							// graph, so it is counted as such and not as a column with something wrong with it.
+							if (got.why !== "totals") tally(dropped, got.why);
+							once("band:" + got.why, "band: " + where + " dropped: " + got.text + " (" + tip.sig.slice(0, 200) + ")");
+						}
+						return null;
 					}
-					return pair ? { sig: tip.sig, pair: pair, rows: tip.rows.length } : null;
+					return { sig: tip.sig, pair: got.pair, rows: tip.rows.length, how: got.how };
 				},
 				take: function (got) {
 					prev = got.sig;
+					seen.kept++;
+					seen.how[got.how] = (seen.how[got.how] || 0) + 1;
+					if (!seen.few || got.rows < seen.few) seen.few = got.rows;
+					if (got.rows > seen.many) seen.many = got.rows;
 					if (index < 0) {
 						final = got.pair;
 						// THE IDENTIFICATION, ON THE EVIDENCE. The dropdown's own answer is a convenience that does not even
 						// arrive on this client; what makes this the souls graph is that its last column is this match's two
-						// team totals, to within a soul or two — stated in two rows in the team view, added up from one row
-						// per player in the view the client actually draws. Said out loud either way, with the shape.
+						// team totals, to within a soul or two — stated in two rows in the team view, or added up from one row
+						// per player through the colours the scoreboard gave them. Said out loud either way, with the shape.
 						say("the souls graph is showing: " + where + " " +
-							(got.rows === 2 ? "pairs with" : "sums to (" + got.rows + " player rows)") +
+							(got.how === "colours" ? "adds up from " + got.rows + " player rows by their colours to"
+								: got.how === "pair" ? "pairs with" : "adds up from " + got.rows + " named rows to") +
 							" the team totals (" + final[0] + " / " + final[1] + " against " + totals[0] + " / " + totals[1] + ")");
 					} else pairs[index] = got.pair;
 				}
@@ -986,11 +1307,12 @@ var N2D = (function () {
 		var probe = {
 			act: function () { hover(cols[last]); },
 			check: function (tries) {
-				var tip = tipRows();
+				var tip = readTip();
 				if (!tip) {
 					if (tries >= FRAME_TRIES) {
 						graphFault = "notooltip";
-						say("band: the last column gave no parsable tooltip before any switch (" +
+						once("band:notooltip", "band: the last column gave no parsable tooltip before any switch (" +
+							(tipFault ? "the structural walk: " + tipFault + "; " : "") +
 							tipTokens().join(" | ").slice(0, 200) + ")");
 					}
 					return null;
@@ -1051,6 +1373,16 @@ var N2D = (function () {
 		steps.push(step(-1));
 		for (var c = 0; c < last; c++) steps.push(step(c));
 		runList(steps, state, function (allRead) {
+			// ONE LINE, ON EVERY WAY OUT: the shape that answered, the rows a column actually gave, and what was kept
+			// against what was dropped and why. This is the sentence a press is diagnosed from, so it is said by the pass
+			// that knows, not reconstructed afterwards from a band's length.
+			var why = reasons(), by = readersWord();
+			say("band: " + seen.kept + " of " + cols.length + " column(s) kept" +
+				(seen.kept ? ", " + (seen.few === seen.many ? seen.few : seen.few + "–" + seen.many) + " row(s) a column, summed by " +
+					(seen.how.colours ? "colour" : seen.how.pair ? "the pair" : "name") : "") +
+				(why ? "; dropped " + why : "") +
+				"; read by " + by +
+				", colours " + map.named + " of " + map.total + " players named" + (map.twins ? " (" + map.twins + " shared)" : ""));
 			if (!allRead || !final) { onDone(null, graphFault); return; }
 			var band = [];
 			for (var i = 0; i < last; i++) {
@@ -1098,18 +1430,20 @@ var N2D = (function () {
 		var graphs = graphRoot(), cols = columns(graphs);
 		if (!ok(graphs) || !cols.length) { onDone(null); return; }
 		var last = cols.length - 1;
-		// A player's souls by source add up to the souls the scoreboard shows for them, which is what names the graph
-		// button; a total two players share names neither, and those buttons are left unread.
-		var slotOf = {}, shared = {}, counted = 0, t, s;
-		for (t = 0; t < 2; t++) {
-			for (s = 0; s < match.teams[t].rows.length; s++) {
-				var key = String(match.teams[t].rows[s].stats.souls);
-				if (slotOf[key] === undefined) slotOf[key] = t * 6 + s;
-				else shared[key] = 1;
-				counted++;
-			}
+		// WHOSE BUCKETS THESE ARE, BY COLOUR — the sum-matching is gone. A button's graph is one player's, and the player is
+		// the colour on the tooltip's rows, or on the tooltip, or on the button that was pressed; the scoreboard's own
+		// swatches name that colour (colourMapFor). Nothing here adds twelve tooltips up and hopes one total is a player's.
+		saidOnce = {};
+		tipUse = { structure: 0, text: 0 };
+		var map = colourMapFor(match);
+		var buttons = match.teams[0].rows.length + match.teams[1].rows.length;
+		if (buttons > 12) buttons = 12;
+		var got = {}, prev = "", asked = 0, kept = 0, byHow = {}, dropped = {};
+		function tally(bag, key) { bag[key] = (bag[key] || 0) + 1; }
+		if (!map.named) {
+			once("sources:colour", "sources: the scoreboard's rows carry no readable #PlayerColor on this client (" + map.bare +
+				" of " + map.total + " rows bare), so a tooltip names no player: the souls by source are dropped");
 		}
-		var buttons = counted < 12 ? counted : 12, got = {}, prev = "";
 
 		function step(n) {
 			return {
@@ -1118,29 +1452,47 @@ var N2D = (function () {
 					hover(cols[last]);
 				},
 				check: function (tries) {
-					var tip = tipRows();
-					if (!tip || !tip.rows.length) return null;
-					if (tip.sig === prev && tries < FRAME_TRIES) return null;
+					var tip = readTip();
+					// A TOOLTIP THAT DID NOT CHANGE IS NOT THIS BUTTON'S. Left unanswered it is reported, not read: the
+					// previous player's buckets under this player's name is exactly the mistake colour identity exists to stop.
+					if (!tip || !tip.rows.length) return tries < FRAME_TRIES ? null : { stale: true, text: "no parsable tooltip" };
+					if (tip.sig === prev) {
+						return tries < FRAME_TRIES ? null : { stale: true, text: "the tooltip did not change after the pick" };
+					}
 					return tip;
 				},
 				take: function (tip) {
-					prev = tip.sig;
-					var rows = [], sum = 0;
-					for (var i = 0; i < tip.rows.length; i++) {
-						// NAME AND NUMBER, kept together: the panel's rows are (name, value, percent) triples and the names
-						// are not the same set for every player — Urn, Trophy Collector and Cultist Sacrifice appear only for
-						// the hero who has them — so the numbers alone could never be labelled afterwards.
-						rows.push({ name: String(tip.rows[i].name || ""), value: tip.rows[i].value });
-						sum += tip.rows[i].value;
-					}
-					var slot = slotOf[String(sum)];
-					if (shared[String(sum)] || slot === undefined) {
-						// The buckets are a player's souls by source, so they add up to the souls the scoreboard shows for
-						// them; a sum that names nobody is either two players on one total or not this match's graph.
-						say("sources: button " + n + " sums to " + sum + ", which names no single player; that read is dropped");
+					if (tip.stale) {
+						asked++;
+						tally(dropped, tip.text);
+						once("sources:stale", "sources: button " + n + " " + tip.text + "; that read is dropped");
 						return;
 					}
-					got[slot] = rows;
+					prev = tip.sig;
+					asked++;
+					var who = playerOf(tip, graphs.FindChildTraverse("PlayerButton" + n), map);
+					if (!who) {
+						tally(dropped, "a tooltip whose colour names nobody");
+						once("sources:who", "sources: button " + n + "'s tooltip names its player by no colour the scoreboard has; " +
+							"that read is dropped (" + tip.sig.slice(0, 160) + ")");
+						return;
+					}
+					var rows = [];
+					for (var i = 0; i < tip.rows.length; i++) {
+						// NAME AND NUMBER, kept together: the bucket names are not the same set for every player — Urn, Trophy
+						// Collector and Cultist Sacrifice appear only for the hero who has them — so the numbers alone could
+						// never be labelled afterwards. A row that names no bucket cannot be labelled at all.
+						if (!tip.rows[i].name) {
+							tally(dropped, "a bucket row with no name");
+							once("sources:name", "sources: button " + n + " has a bucket row with no name on it, so nothing can " +
+								"label it; that read is dropped (" + tip.sig.slice(0, 160) + ")");
+							return;
+						}
+						rows.push({ name: String(tip.rows[i].name), value: tip.rows[i].value });
+					}
+					got[who.slot] = rows;
+					kept++;
+					tally(byHow, who.how);
 				}
 			};
 		}
@@ -1159,6 +1511,13 @@ var N2D = (function () {
 		}];
 		for (var n = 1; n <= buttons; n++) steps.push(step(n));
 		runList(steps, state, function () {
+			// ONE LINE, like the band's: how many players were named, by which colour, and why the rest were not.
+			var how = "", key;
+			for (key in byHow) if (byHow.hasOwnProperty(key)) how += (how ? ", " : "") + key + " on " + byHow[key];
+			var why = "";
+			for (key in dropped) if (dropped.hasOwnProperty(key)) why += (why ? ", " : "") + key + " on " + dropped[key];
+			say("sources: " + kept + " of " + asked + " player(s) kept" + (how ? ", named by " + how : "") +
+				(why ? "; dropped " + why : "") + "; read by " + readersWord());
 			var out = [], slot;
 			for (slot = 0; slot < 12; slot++) if (got[slot]) out.push({ slot: slot, buckets: got[slot] });
 			onDone(out.length ? out : null);
