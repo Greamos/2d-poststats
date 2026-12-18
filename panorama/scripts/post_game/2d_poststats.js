@@ -1299,7 +1299,7 @@ function localAccountId(){
 	// native PostGameGraphTooltip (CitadelTooltipGraphPlayerNetWorth under TooltipManager, 483x236) sits visible
 	// at the bottom right with the souls summary ("32:39", "Hidden King 219,209 (54%)", "Archmother 185,252
 	// (46%)", "404,461") painted over our page. It is a tooltip, so the game can re-show it: while our page is
-	// open we keep it hidden (re-asserted every 5 s) and restore it when the page goes away, so the native
+	// open we keep it hidden (re-asserted on every watch tick) and restore it when the page goes away, so the native
 	// screen behaves normally again.
 	var LEAK_IDS = ["PostGameGraphTooltip"];
 	var leakTimer = null;
@@ -1347,9 +1347,12 @@ function localAccountId(){
 		try {
 			var host = nativeRefs.host;
 			if (ok(host)) {
-				host.visible = true;
-				if (ok(ui.view)) ui.view.visible = true;
-				if (ok(ui.page)) ui.page.visible = true;
+				/* WRITE ONLY ON CHANGE. visible=true on a panel that already is visible still dirties the subtree and
+				   costs the CEF surface a repaint, and this runs on every watch tick — repainting a steady state is
+				   the flicker the owner saw. A tick that finds everything already in place now writes nothing. */
+				if (!host.visible) host.visible = true;
+				if (ok(ui.view) && !ui.view.visible) ui.view.visible = true;
+				if (ok(ui.page) && !ui.page.visible) ui.page.visible = true;
 			}
 			if (ok(host) && ok(root) && host.GetParent() === root) {
 				var n = root.GetChildCount ? root.GetChildCount() : 0;
@@ -1374,13 +1377,23 @@ function localAccountId(){
 	   (detailed_postgame AGENTS.md: "the TooltipManager layer is held at opacity 0, then set back to '1', never
 	   null"). Tooltip text still fills at opacity 0, so the capture's per-column reads keep working, but nothing
 	   paints over our page: this hides both the graphs automation and the bottom-right souls summary. Restored to
-	   the explicit value "1" in dropPage — a null write leaves opacity 0 hidden live. */
+	   the explicit value "1" in dropPage — a null write leaves opacity 0 hidden live.
+	   OPACITY, NOT visible=false, ON PURPOSE: the capture reads the tooltip's Label texts after dispatching the
+	   column's onmouseover, and that fill is only verified with the layer at opacity 0 (pak 194). An invisible
+	   panel may never be laid out or filled at all, which would silently break every graph read — a mechanism
+	   change that cannot be verified without a launch is not worth the risk. */
 	function holdNativeTooltips(on) {
 		if (!nativeRefs.found) findNativeRefs();
 		var tm = nativeRefs.tooltipManager;
 		if (!ok(tm)) return;
 		try {
 			if (on) {
+				/* WRITE ONLY ON CHANGE, but still re-assert: the stock tooltip code writes its own inline opacity
+				   when it shows a tip, so a tick that finds anything but "0" must write — while a tick that finds
+				   "0" already there writes nothing and costs no repaint. */
+				var now = null;
+				try { now = tm.style.opacity; } catch (e) { /* unreadable: write anyway */ }
+				if (String(now) === "0") return;
 				tm.style.opacity = "0";
 				log("native tooltips held at opacity 0");
 			} else {
@@ -1402,15 +1415,56 @@ function localAccountId(){
 		if (!nativeRefs.found) findNativeRefs();
 		var p = nativeRefs.leak;
 		if (!ok(p)) return;
-		try { p.visible = !hide; } catch (e) {}
+		var want = !hide;
+		try {
+			/* WRITE ONLY ON CHANGE, same reasoning as frontHost: the game can re-show the leak panel between ticks,
+			   so a tick that finds it already in the wanted state writes nothing, and one that finds it changed
+			   re-asserts. The log line below becomes a change record instead of an every-tick heartbeat. */
+			if (p.visible === want) return;
+			p.visible = want;
+		} catch (e) { return; }
 		log("leak panel " + (hide ? "hidden" : "restored") + ": " + String(p.id || ""));
+	}
+	/* THE WATCH CADENCE. 5 s is the steady state. While a graphs pass is running — 2d_native.js publishes
+	   $.PS2DGraphsPass from its setGraphState setter, on every way into and out of a pass — the native automation
+	   hovers a column every few frames and each hover can re-show the stock tooltip or the leak panel over our
+	   page, so the holds are re-asserted four times a second instead. The tick writes only on change
+	   (frontHost, setLeakHidden, holdNativeTooltips), so the faster cadence costs timer wakeups, not repaints. */
+	var WATCH_S = 5;
+	var WATCH_PASS_S = 0.25;
+	function graphsPassActive() {
+		try { return !!$.PS2DGraphsPass; } catch (e) { return false; }
 	}
 	function leakWatch(on) {
 		if (leakTimer) { try { $.CancelScheduled(leakTimer); } catch (e) {} leakTimer = null; }
 		if (!on) return;
-		leakTimer = $.Schedule(5, function () {
+		leakTimer = $.Schedule(graphsPassActive() ? WATCH_PASS_S : WATCH_S, function () {
 			leakTimer = null;
 			if (!st.open) return;
+			/* ESC IS A CLOSE THIS SCRIPT NEVER SEES — detected here now. The game closes its own post-game screen
+			   on Esc and takes the layout with it, while st.open still says the page is up; until now this tick
+			   kept re-showing the host on a screen the game had already closed, which is the black full-screen
+			   panel that painted over the Career list and swallowed its clicks. The class, not the flag, says
+			   whether anything is actually on screen — the same check open()'s lazy path uses. PSOn is added only
+			   in open() and removed only in close(), each synchronous with st.open, so a tick cannot catch a
+			   legitimately open page without the class, and cannot fire in the middle of open()/close()
+			   themselves: those never yield to a scheduled callback. A panel the game tore down fails ok() or
+			   throws on BHasClass, and both read as "gone". */
+			var onScreen = false;
+			try { onScreen = !!(ok(ui.view) && ui.view.BHasClass && ui.view.BHasClass("PSOn")); } catch (e) { onScreen = false; }
+			if (!onScreen) {
+				log("the screen went away without this script (Esc): closing the page here");
+				// The same revert close() does, spelled out here because close() starts with bind() and these
+				// panels may already be gone: dropPage cancels this watch, restores the leak panel, the tooltip
+				// layer and the host child order, and deletes the CEF panel — every step of it guarded against
+				// dead panels.
+				dropPage();
+				setWaiting(false);
+				if (ok(ui.view)) { try { ui.view.RemoveClass("PSOn"); } catch (e) {} }
+				st.open = false;
+				clearTimer();
+				return;   // no re-arm: there is no page left to watch
+			}
 			setLeakHidden(true);
 			holdNativeTooltips(true);
 			frontHost();

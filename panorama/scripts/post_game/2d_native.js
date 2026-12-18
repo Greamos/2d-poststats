@@ -919,6 +919,15 @@ var N2D = (function () {
 	var graphClock = -1;
 	var lastRows = -1;           // the last tooltip row count this pass actually saw: 2 means the team view
 	var graphState = null;       // the graphs pass that is running, so a wake can cancel it; see wake()
+	/* THE PASS STATE, SHARED WITH THE HOST PAGE. graphState itself is this file's own variable, but 2d_poststats.js
+	   has to know when a pass is driving the native UI: while one runs, its watch re-asserts the tooltip hold and
+	   the leak hide every fraction of a second instead of every 5 s, because the pass hovers a column every few
+	   frames and each hover can re-show the stock tooltip over the open page. Every set and clear of graphState
+	   goes through this setter so the shared flag can never drift from the real state. */
+	function setGraphState(state) {
+		graphState = state;
+		try { $.PS2DGraphsPass = !!state; } catch (e) { /* no shared scope */ }
+	}
 	var graphDone = "";          // the match whose graphs were already read: one pass per match, not one per poll
 
 	// The page is not the window root, and the graph tooltip is: it is a TooltipManager layer, not a child of this page.
@@ -2242,7 +2251,7 @@ var N2D = (function () {
 		// native screen on Graphs before touching anything (0 of 17 types on the 04:40 boot without it). over()
 		// restores the reader's screen on every way out.
 		forceScreen("Graphs", "graphs pass");
-		graphState = state;   // from here a wake can cancel this pass; the two ways out above own nothing to cancel
+		setGraphState(state);   // from here a wake can cancel this pass; the two ways out above own nothing to cancel
 		// WHAT THE READER HAD, READ BEFORE ANYTHING IS TOUCHED. The label is what the dropdown shows (the only readable form
 		// on this client); the view is filled by the pass's first tooltip, because 2 rows is the team view.
 		kindState.saved = currentKind(graphs);
@@ -2274,11 +2283,11 @@ var N2D = (function () {
 			restoreGraph(graphs);
 			// A wake owns the graphs now: the pass stops here, and says so, because "no band" has this as one of its reasons.
 			if (state.cancelled) {
-				if (graphState === state) graphState = null;
+				if (graphState === state) setGraphState(null);
 				dumpExit("cancelled by a wake");
 				return;
 			}
-			if (graphState === state) graphState = null;
+			if (graphState === state) setGraphState(null);
 			var board = boardNow(match);
 			if (!board) {
 				say("the board was replaced while the graphs were read: band and sources dropped");
@@ -2316,7 +2325,7 @@ var N2D = (function () {
 		}
 
 		passBand(match, state, function (band, fault) {
-			if (state.cancelled) { if (graphState === state) graphState = null; return; }
+			if (state.cancelled) { if (graphState === state) setGraphState(null); return; }
 			// No tooltip at all is not a band-shaped fault: every column will answer the same way, so the twelve picks the
 			// souls by source would make are a second and a half of hovers that cannot work. Failed *pairings* still go on
 			// to the sources, because a graph that will not name its two teams can still give one player's buckets.
@@ -2394,7 +2403,7 @@ var N2D = (function () {
 		// its own, which it has to anyway because a pass is per match.
 		if (graphState) {
 			graphState.cancelled = true;
-			graphState = null;
+			setGraphState(null);
 			unhover();
 		}
 		say("waking for match " + (named || "unnamed") + " (" + cause + ")");
