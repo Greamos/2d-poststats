@@ -336,7 +336,7 @@ var N2D = (function () {
 	// slot classes, id route, stem route) so the next boot says which route fails on this client.
 	var itemsProbeDone = false;
 	function readItems(row) {
-		var container = null, kids = [], out = [], i, detail = [];
+		var container = null, kids = [], out = [], i, detail = [], firstIcon = null;
 		try { container = row.FindChildTraverse("ItemsContainer"); } catch (e) { container = null; }
 		if (!ok(container)) { say("items: no ItemsContainer under a row"); return ""; }
 		try { kids = container.Children ? container.Children() : []; } catch (e) { kids = []; }
@@ -349,6 +349,7 @@ var N2D = (function () {
 				if (!itemsProbeDone) detail.push(type + "[" + (cls || "-") + "] skipped");
 				continue;
 			}
+			if (!firstIcon) firstIcon = icon;
 			idAttr = itemIdOf(icon);
 			stem = itemStemOf(icon);
 			id = idAttr || stem;
@@ -358,6 +359,19 @@ var N2D = (function () {
 		if (!itemsProbeDone) {
 			itemsProbeDone = true;
 			say("items probe: container kids=" + kids.length + (detail.length ? " | " + detail.join(" | ") : ""));
+			/* DUMP-gated full subtree of the first filled icon plus its attributes (18:02 boot): every slot still
+			   read id=- stem=- even with the subtree walk, so the next boot dumps what the icon actually carries
+			   instead of guessing another route. The page-side provider merge covers items meanwhile. */
+			if (DUMP && ok(firstIcon)) {
+				dumpTree(firstIcon, 4, 200, "item icon");
+				var vals = [];
+				for (var a = 0; a < ATTRS.length; a++) {
+					var av = "";
+					try { av = String(firstIcon.GetAttributeString(ATTRS[a], "") || ""); } catch (e) { av = ""; }
+					if (av) vals.push(ATTRS[a] + "=" + av.slice(0, 60));
+				}
+				say("dump: item icon attrs: " + (vals.length ? vals.join(" ") : "(all empty)"));
+			}
 		}
 		say("items row: filled " + out.length + " of " + kids.length + (out.length ? " -> " + out.join(",") : ""));
 		return out.join(",");
@@ -508,6 +522,14 @@ var N2D = (function () {
 	// field.
 	var TIP_ID = "PostGameGraphTooltip";
 	var FRAME_TRIES = 8;         // a tooltip fills a frame or two after its hover; eight frames unanswered is a miss
+	/* THE SLOW 17-TYPE CAPTURE, OFF BY DEFAULT (owner direction 2026-12-18). It cannot work as a primary source on
+	   this client — the Graphs screen cannot be forced open (no shown-screen signal reads there) — and its ~3
+	   minutes of hover-cycling is the flicker source. The band is read by fastBandScan, with passBand as its
+	   fallback; the other types come from the box replay parse, the provider and the archive documents as they
+	   land, and the page upgrades in place (the subtle fade, verified). Every type the capture will not read is
+	   marked failed with the reason through failUnreadTypes, so the page stops waiting for it from the game.
+	   Set true to bring the type and source passes back on a client where screen forcing works. */
+	var SLOW_GRAPH_TYPES = false;
 	var TEAM_TOLERANCE = 0.005;  // the graph's last column can differ from the totals row by a few souls (live: 1 in 171,451)
 	var SHOWN_CLASS = "TooltipVisible";
 	// THE TOOLTIP'S SHAPE, from the client's own dump of 2026-12-17 15:26 (FINDINGS.md §46). It has NO row class, NO
@@ -953,6 +975,21 @@ var N2D = (function () {
 		graphState = state;
 		try { $.PS2DGraphsPass = !!state; } catch (e) { /* no shared scope */ }
 	}
+	/* THE HOST PAGE'S HANDLES, shared through $ like $.PS2DBoard. Every call site guards the global inline
+	   (try { if ($.PS2DRehideTooltips) ... } catch (e) {}) — the same convention as $.PS2DBoard reads, and what
+	   keeps the node harnesses' extracted-function sandboxes working, where $ is a stub without the handle.
+	   PS2DRehideTooltips is called in the same frame as each capture hover and read: the 18:02 boot showed the
+	   stock code re-shows the tooltip inside the hover's own frame, and a watch tick up to 250 ms later was the
+	   flicker window (62 re-hides in 16 s). The host's entry point re-asserts its opacity holds only while its
+	   page is open, so a capture running with the page closed leaves the native screen alone. PS2DCancelGraphsPass
+	   is called by the host on a real close (dropPage with cancelPass): a pass left running keeps hovering and
+	   re-showing tooltips over whatever screen the owner moved to; the cancel is this file's own wake-cancel
+	   path, which releases the pass's hover via unhover. */
+	try {
+		$.PS2DCancelGraphsPass = function () {
+			if (graphState) { graphState.cancelled = true; setGraphState(null); unhover(); }
+		};
+	} catch (e) { /* no shared scope */ }
 	var graphDone = "";          // the match whose graphs were already read: one pass per match, not one per poll
 
 	// The page is not the window root, and the graph tooltip is: it is a TooltipManager layer, not a child of this page.
@@ -1206,9 +1243,13 @@ var N2D = (function () {
 	function readTip() {
 		tipFault = "";
 		var struct = tipStructure();
-		if (struct) { tipUse.structure++; return struct; }
+		// Re-hide after a successful read too: a show that landed between the hover and this read is caught here,
+		// in the same frame, rather than at the next watch tick. Opacity 0 does not affect the text read (proven:
+		// the 18:02 boot read 40 of 40 columns with the holds active). Guarded inline, like every shared-global
+		// access here, so the harness sandboxes (stub $) stay working.
+		if (struct) { tipUse.structure++; try { if ($.PS2DRehideTooltips) $.PS2DRehideTooltips(); } catch (e) {} return struct; }
 		var text = tipRows();
-		if (text) { tipUse.text++; return text; }
+		if (text) { tipUse.text++; try { if ($.PS2DRehideTooltips) $.PS2DRehideTooltips(); } catch (e) {} return text; }
 		return null;
 	}
 
@@ -1223,6 +1264,10 @@ var N2D = (function () {
 		try {
 			$.DispatchEvent("DispatchPanelEvent", column, "onmouseover");
 			hovered = column;
+			// SAME-FRAME RE-HIDE: the C++ show happened inside the dispatch above, so re-asserting the host's holds
+			// here — before this frame renders — is what closes the flicker window the watch tick could not.
+			// Guarded inline, like every shared-global access here (harness sandboxes carry a stub $).
+			try { if ($.PS2DRehideTooltips) $.PS2DRehideTooltips(); } catch (e) { /* host not present */ }
 			return true;
 		} catch (e) { return false; }
 	}
@@ -1497,6 +1542,141 @@ var N2D = (function () {
 	// EVERY COLUMN IS ONE TOOLTIP, and every row in it is a player named by COLOUR (§46). The two team numbers of a column
 	// are those players' values added up through the scoreboard's own team assignment — never a row count assumed, never a
 	// pair of rows guessed. A column with a colour that names nobody is dropped, and the pass says which and why once.
+	/* FAST BAND SCAN — the soul-lead band in a handful of frames instead of ~10 s. TECHNIQUE ADAPTED FROM
+	   Hanturaya's Detailed PostGame (mods/detailed-postgame, pg_board.js `scan`/`runJobs`, Apache-2.0 — see that
+	   tree's LICENSE; attributed per its terms, not copied wholesale: the reading reuses this file's own
+	   hover/readTip/columnTotals and the band shape is ours). His live log proves the shape: "[DPS] scan done in
+	   336 ms, 3 frames, 3 retries, 0 failed: 40 lead points". The two differences that make it fast:
+	   1. ACT AND CHECK IN THE SAME TURN. The C++ fills the stock tooltip inside the onmouseover dispatch (this
+	      file's own hover comment says so), so the read can happen immediately after the hover; our runList
+	      schedules a frame between every act and check, which alone costs ~2 frames a column. A column that has
+	      not answered yet is retried on the next frame ($.Schedule(0)), like his runJobs.
+	   2. FRESHNESS BY SIGNATURE. This file's tip sig carries the tooltip's clock, so "the sig changed" subsumes
+	      passBand's per-column clock wait, and a stale tooltip (still the previous column's) is rejected the
+	      same way — while a flat stretch whose VALUES repeat is accepted, which is what used to burn every
+	      frame attempt.
+	   The scan reads the graph AS IT IS — no dropdown, no view press, no screen forcing — and identifies the
+	   souls graph by passBand's own evidence: the last column must pair with this match's team totals
+	   (columnTotals with checkTotals). It succeeds ONLY on a complete read (every column plus the
+	   identification); any hole or a failed identification hands back null and the proven passBand runs
+	   unchanged, so the fast path is strictly an optimization. Nothing on the panel is changed, so there is
+	   nothing to restore; the probe bookkeeping passBand keeps for restoreGraph (viewState) is mirrored from
+	   the identification read. On success the band goes out through the channels that already exist, at once:
+	   publishGraph (the #gs= stream an open page is polling) and board.band/board.bandAt (URL payloads and
+	   WANT:BAND answers) — not at the end of the ~3-minute pass. The same-frame re-hide in hover() and
+	   readTip() applies to every hover here, so the tooltip is only ever open inside the frame that read it. */
+	function fastBandScan(match, state, onDone) {
+		var graphs = graphRoot(), cols = columns(graphs);
+		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
+		graphFault = "";
+		lastRows = -1;
+		saidOnce = {};
+		tipUse = { structure: 0, text: 0 };
+		var totals = [match.teams[0].totals.stats.souls, match.teams[1].totals.stats.souls];
+		var map = colourMapFor(match);
+		var last = cols.length - 1, t0 = Date.now();
+		var pairs = [], times = [], final = null, finalTime = -1;
+		var prevSig = "", kept = 0, retries = 0, frames = 0;
+		/* The last column first: it is the identification read (its pair must match the team totals) and its row
+		   count is the probe bookkeeping passBand keeps for restoreGraph. */
+		var order = [-1], i;
+		for (i = 0; i < last; i++) order.push(i);
+		var at = 0, tries = 0;
+
+		function finish(band, why) {
+			var ms = Date.now() - t0;
+			if (!band) {
+				say("fast band scan: no band (" + why + ") after " + ms + " ms, " + kept + " of " + cols.length +
+					" columns — the slow pass reads it");
+				onDone(null);
+				return;
+			}
+			say("fast band scan: " + kept + " of " + cols.length + " columns in " + ms + " ms, " + frames +
+				" frame(s), " + retries + " retries");
+			onDone(band);
+		}
+
+		function column(index) {
+			if (state.cancelled) { finish(null, "cancelled"); return; }
+			var isLast = index < 0, col = cols[isLast ? last : index];
+			/* Act and check in the same turn. */
+			try { hover(col); } catch (e) { /* counted as a failed read below */ }
+			var tip = null, got = null;
+			try { tip = readTip(); } catch (e) { tip = null; }
+			if (tip && tip.rows.length && tip.sig !== prevSig) {
+				try { got = columnTotals(tip, map, match, totals, isLast); } catch (e) { got = null; }
+			}
+			if (got && got.pair) {
+				prevSig = tip.sig;
+				if (tip.time >= 0) graphClock = tip.time;
+				kept++;
+				lastRows = tip.rows.length;
+				if (isLast) {
+					final = got.pair;
+					finalTime = tip.time;
+					/* The probe bookkeeping passBand's first step keeps, so restoreGraph and the type passes'
+					   view presses see the state they would have seen after passBand. */
+					if (viewState.saved === null) {
+						viewState.saved = tip.rows.length === 2;
+						viewState.now = viewState.saved;
+					}
+				} else {
+					pairs[index] = got.pair;
+					times[index] = tip.time;
+				}
+				at++; tries = 0;
+				advance();
+				return;
+			}
+			/* Not answered yet, or not this match's souls graph. Retry on the next frame; any column exhausting
+			   its tries — above all the identification column — ends the fast path and hands the band to the
+			   slow pass, which retries properly. */
+			retries++;
+			if (tries >= FRAME_TRIES) {
+				finish(null, isLast ? ((got && got.why) || tipFault || "the last column did not read")
+					: "column " + index + " did not read");
+				return;
+			}
+			tries++;
+			frames++;
+			$.Schedule(0, function () { column(index); });
+		}
+
+		function advance() {
+			if (at >= order.length) {
+				/* Complete read only: the band in column order, the last column last — passBand's shape. Out
+				   through the existing channels, now: the series for the #gs= stream (passBand's shape) and
+				   board.band/board.bandAt for URL payloads and WANT:BAND answers. */
+				var band = [], k;
+				for (k = 0; k < last; k++) band.push(pairs[k][0] - pairs[k][1]);
+				band.push(final[0] - final[1]);
+				var board = boardNow(match);
+				if (board) { board.band = band; board.bandAt = Date.now(); }
+				var collected = [], resolved = resolveType(graphs, TYPE_SOULS);
+				for (k = 0; k < last; k++) {
+					collected.push({ t: times[k], rows: [
+						{ slot: 0, hero: 0, color: "", value: pairs[k][0] },
+						{ slot: 1, hero: 0, color: "", value: pairs[k][1] }
+					] });
+				}
+				collected.push({ t: finalTime, rows: [
+					{ slot: 0, hero: 0, color: "", value: final[0] },
+					{ slot: 1, hero: 0, color: "", value: final[1] }
+				] });
+				publishGraph(match, {
+					id: "soulsCollected", label: typeName(TYPE_SOULS), engineId: resolved ? resolved.id : -1,
+					kind: "pair", unit: "souls", scale: 0,
+					columns: collected, total: [final[0], final[1]], at: Date.now()
+				});
+				finish(band, "");
+				return;
+			}
+			column(order[at]);
+		}
+
+		advance();
+	}
+
 	function passBand(match, state, onDone) {
 		var graphs = graphRoot(), cols = columns(graphs);
 		if (!ok(graphs) || cols.length < 2) { onDone(null); return; }
@@ -1769,17 +1949,57 @@ var N2D = (function () {
 		try { id = String(panel.id || ""); } catch (e) { id = ""; }
 		return id.replace(/Screen$/i, "");
 	}
-	/* DUMP-gated: what the carousel root looks like after a press — each screen's name, visibility and class — so
-	   the next boot's log shows which shown-screen signal this client actually exposes, whether or not the
-	   screen-pick event fired for a synthetic press. */
+	/* DUMP-gated: what the carousel root looks like after a press — deepened after the 18:02 boot, where every
+	   screen read visible=true with an empty class and the screen-pick event never fired, so neither signal
+	   could name the shown screen. Now also each screen's actuallayout/actualxpos/actualypos, inline opacity and
+	   hittest, the carousel's child order, and the focused panel — any one of which could be the discriminating
+	   signal. If none of these moves on a real press either, UI-driven tab forcing has no signal on this client. */
 	function dumpScreenStates(tag) {
 		if (!DUMP) return;
 		var screens = carouselScreens();
 		for (var i = 0; i < screens.length; i++) {
-			var vis = "?", cls = "";
+			var vis = "?", cls = "", lay = "", x = "?", y = "?", op = "?", hit = "?";
 			try { vis = String(screens[i].visible); } catch (e) { /* unreadable */ }
 			try { cls = String(screens[i].GetAttributeString("class", "") || ""); } catch (e) { /* unreadable */ }
-			say("dump: tab map " + tag + ": screen " + i + " " + screenNameOf(screens[i]) + " visible=" + vis + " class=\"" + cls + "\"");
+			try { lay = String(screens[i].actuallayout || ""); } catch (e) { /* unreadable */ }
+			try { x = String(screens[i].actualxpos); y = String(screens[i].actualypos); } catch (e) { /* unreadable */ }
+			try { op = String(screens[i].style.opacity); } catch (e) { /* unreadable */ }
+			try { hit = String(screens[i].hittest); } catch (e) { /* unreadable */ }
+			say("dump: tab map " + tag + ": screen " + i + " " + screenNameOf(screens[i]) + " visible=" + vis + " class=\"" + cls +
+				"\" layout=" + lay + " pos=" + x + "," + y + " opacity=" + op + " hittest=" + hit);
+		}
+		try {
+			var car = ok(page()) ? page().FindChildTraverse("ScreensCarousel") : null;
+			var kids = ok(car) && car.Children ? car.Children() : [], order = [];
+			for (var k = 0; k < kids.length; k++) order.push(screenNameOf(kids[k]) || ("#" + k));
+			say("dump: tab map " + tag + ": carousel child order " + order.join(" > "));
+		} catch (e) { /* unreadable */ }
+		try {
+			var focus = $.GetFocusPanel ? $.GetFocusPanel() : null;
+			say("dump: tab map " + tag + ": focused panel " + (ok(focus) ? String(focus.id || focus.paneltype || "?") : "none"));
+		} catch (e) { /* unreadable */ }
+	}
+	/* DEEPER PRESS PROBE (18:02 boot): the sweep's presses all "gave no screen-pick change" — but the log also
+	   showed form 0 threw and form 1 (SetFocus) was only "accepted", so possibly no press happened at all. Try
+	   each press form on its own, on nav index 0, with the full screen state dumped before and after each, so
+	   the next boot's log shows which form actually presses and what changes on the carousel when it does.
+	   DUMP-gated, once per page life, inside the sweep's guards. */
+	function probeNavPressForms(btns) {
+		if (!DUMP || !btns.length) return;
+		var forms = [
+			["DispatchEvent Activated", function (b) { $.DispatchEvent("Activated", b); }],
+			["DispatchPanelEvent onactivate", function (b) { $.DispatchEvent("DispatchPanelEvent", b, "onactivate"); }],
+			["DispatchEvent Activate", function (b) { $.DispatchEvent("Activate", b); }],
+			["SetFocus", function (b) { if (typeof b.SetFocus !== "function") throw new Error("no SetFocus"); b.SetFocus(); }]
+		];
+		for (var f = 0; f < forms.length; f++) {
+			say("dump: tab probe: form " + f + " (" + forms[f][0] + ") on nav index 0");
+			dumpScreenStates("before form " + f);
+			forcingScreen = true; lastForceAt = Date.now();
+			try { forms[f][1](btns[0]); say("dump: tab probe: form " + f + " accepted"); }
+			catch (e) { say("dump: tab probe: form " + f + " threw: " + e); }
+			forcingScreen = false; lastForceAt = Date.now();
+			dumpScreenStates("after form " + f);
 		}
 	}
 	/* THE MAPPING SWEEP, once per page life — five presses, not per pass. Each press is wrapped in the same guards
@@ -1794,6 +2014,7 @@ var N2D = (function () {
 		var btns = navButtons(), screens = carouselScreens();
 		var readerScreen = screenState.current;
 		say("tab force: mapping " + btns.length + " nav buttons to screens (" + why + ")");
+		probeNavPressForms(btns);
 		for (var i = 0; i < btns.length; i++) {
 			var before = screenState.current;
 			forcingScreen = true; lastForceAt = Date.now();
@@ -1843,11 +2064,15 @@ var N2D = (function () {
 		return "";
 	}
 	function pressNavButton(btn, why) {
+		/* FORM ORDER (18:02 boot): "Activated" threw "Event arguments could not be parsed" and SetFocus was merely
+		   "accepted" — focusing is not pressing, which is why the mapping sweep's five presses changed nothing.
+		   The panel's own onactivate handler is tried before SetFocus now; SetFocus stays as the last resort.
+		   Form 0 keeps first priority for clients where it works. */
 		var forms = [
 			function () { $.DispatchEvent("Activated", btn); },
-			function () { if (typeof btn.SetFocus !== "function") throw new Error("no SetFocus"); btn.SetFocus(); },
+			function () { $.DispatchEvent("DispatchPanelEvent", btn, "onactivate"); },
 			function () { $.DispatchEvent("Activate", btn); },
-			function () { $.DispatchEvent("DispatchPanelEvent", btn, "onactivate"); }
+			function () { if (typeof btn.SetFocus !== "function") throw new Error("no SetFocus"); btn.SetFocus(); }
 		];
 		for (var i = 0; i < forms.length; i++) {
 			try {
@@ -2114,6 +2339,14 @@ var N2D = (function () {
 	function failGraph(match, key, why) {
 		var graphs = graphsFor(match);
 		if (graphs) graphs.failed[key] = String(why || "not read");
+	}
+	/* WITH THE SLOW TYPE CAPTURE OFF, say so through the channel the page already reads: every type the capture
+	   will not read is marked failed with the reason, so the page stops waiting for it from the game and takes
+	   it from the provider/archive documents as they land (it upgrades in place). `from` is the GRAPH_TYPES index
+	   to start at — 1, because soulsCollected (0) is the band pass's own series, published or failed there. */
+	function failUnreadTypes(match, from, why) {
+		var reason = why || "the slow graph-type capture is off — provider/archive data fills this";
+		for (var t = from; t < GRAPH_TYPES.length; t++) failGraph(match, GRAPH_TYPES[t][0], reason);
 	}
 
 	// The pass is over, whatever it found. Stamped on every way out, like `graphsAt`, so a page that is still waiting can
@@ -2448,24 +2681,50 @@ var N2D = (function () {
 			}
 		}
 
-		passBand(match, state, function (band, fault) {
+		/* THE BAND FIRST, FAST (see fastBandScan): when the graph already shows this match's souls in a readable
+		   shape, the band is read in a handful of frames and published at once, and the slow passBand is skipped;
+		   when it cannot, passBand runs exactly as before. Either way the types and sources follow, and finish()
+		   stamps the board with the band the pass ends with. */
+		fastBandScan(match, state, function (fastBand) {
 			if (state.cancelled) { if (graphState === state) setGraphState(null); return; }
-			// No tooltip at all is not a band-shaped fault: every column will answer the same way, so the twelve picks the
-			// souls by source would make are a second and a half of hovers that cannot work. Failed *pairings* still go on
-			// to the sources, because a graph that will not name its two teams can still give one player's buckets.
-			if (!band && fault === "notooltip") {
-				say("the other graph types are skipped too: the graph tooltip could not be read at all");
-				failGraph(match, "soulsBySource", "the graph tooltip could not be read at all");
-				graphsEnded(match);
-				finish(null, null);
+			if (fastBand) {
+				if (!SLOW_GRAPH_TYPES) {
+					/* The band is the whole game-capture delivery: mark the types it will not read, then end the
+					   pass here — no ~3 minutes of hover-cycling. */
+					failUnreadTypes(match, 1);
+					finish(fastBand, null);
+					return;
+				}
+				passTypes(match, state, function () {
+					passSources(match, state, function (sources) { finish(fastBand, sources); });
+				});
 				return;
 			}
-			/* THE TYPES COME BEFORE THE PER-PLAYER SOURCES, and that order is the delivery contract: `soulsCollected` is
-			   published by the band pass that has just finished, `soulsBySource` is the first type this reads, and both are
-			   on the board before the twelve player picks — which now only run when a player can be named at all — cost a
-			   second. The page gets the two series it draws today first, then the rest as they land. */
-			passTypes(match, state, function () {
-				passSources(match, state, function (sources) { finish(band, sources); });
+			passBand(match, state, function (band, fault) {
+				if (state.cancelled) { if (graphState === state) setGraphState(null); return; }
+				// No tooltip at all is not a band-shaped fault: every column will answer the same way, so the twelve picks the
+				// souls by source would make are a second and a half of hovers that cannot work. Failed *pairings* still go on
+				// to the sources, because a graph that will not name its two teams can still give one player's buckets.
+				if (!band && fault === "notooltip") {
+					say("the other graph types are skipped too: the graph tooltip could not be read at all");
+					failUnreadTypes(match, 1, "the graph tooltip could not be read at all");
+					graphsEnded(match);
+					finish(null, null);
+					return;
+				}
+				if (!SLOW_GRAPH_TYPES) {
+					/* The band pass ran as the fast scan's fallback; the types still come from elsewhere. */
+					failUnreadTypes(match, 1);
+					finish(band, null);
+					return;
+				}
+				/* THE TYPES COME BEFORE THE PER-PLAYER SOURCES, and that order is the delivery contract: `soulsCollected` is
+				   published by the band pass that has just finished, `soulsBySource` is the first type this reads, and both are
+				   on the board before the twelve player picks — which now only run when a player can be named at all — cost a
+				   second. The page gets the two series it draws today first, then the rest as they land. */
+				passTypes(match, state, function () {
+					passSources(match, state, function (sources) { finish(band, sources); });
+				});
 			});
 		});
 	}

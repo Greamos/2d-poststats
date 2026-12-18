@@ -1143,7 +1143,18 @@ function localAccountId(){
 		return ui.page;
 	}
 
-	function dropPage() {
+	function dropPage(cancelPass) {
+		// CANCEL ANY RUNNING GRAPHS PASS when the page is really going away (close, the Esc paths) — NOT on
+		// open()'s re-open dropPage, which would kill the very pass that feeds the open page (the 18:02 boot
+		// proved reads work while the page is open). A pass left running after a close keeps hovering columns
+		// every few frames, and each hover re-shows the stock tooltip over whatever screen the owner moved
+		// to — the graph tooltip that painted bottom-right on the Career screen at 18:02:26. The cancel is
+		// 2d_native.js's own wake-cancel path (it releases the pass's hover via unhover), shared through $.
+		// Trade-off, recorded: graphDone is already stamped for this match, so its graphs are not re-read
+		// this page life; the page falls back to provider/archive data and to the series already streamed.
+		if (cancelPass) {
+			try { if ($.PS2DCancelGraphsPass) $.PS2DCancelGraphsPass(); } catch (e) { /* no capture running */ }
+		}
 		// The leak hide and the tooltip hold belong to the page that is going away: restore both and stop
 		// re-asserting. close(), the Esc path and every re-open all come through here, so one call site covers them.
 		leakWatch(false);
@@ -1383,7 +1394,7 @@ function localAccountId(){
 	   column's onmouseover, and that fill is only verified with the layer at opacity 0 (pak 194). An invisible
 	   panel may never be laid out or filled at all, which would silently break every graph read — a mechanism
 	   change that cannot be verified without a launch is not worth the risk. */
-	function holdNativeTooltips(on) {
+	function holdNativeTooltips(on, quiet) {
 		if (!nativeRefs.found) findNativeRefs();
 		var tm = nativeRefs.tooltipManager;
 		if (!ok(tm)) return;
@@ -1396,7 +1407,7 @@ function localAccountId(){
 				try { now = tm.style.opacity; } catch (e) { /* unreadable: write anyway */ }
 				if (String(now) === "0") return;
 				tm.style.opacity = "0";
-				log("native tooltips held at opacity 0");
+				if (!quiet) log("native tooltips held at opacity 0");
 			} else {
 				/* Restore by REMOVING our inline write rather than writing "1": the reference board's docs warn that
 				   an inline opacity on the stock tooltip layer beats the stock .TooltipContainer/.TooltipVisible rules
@@ -1408,7 +1419,7 @@ function localAccountId(){
 					try { p.RemoveClass("TooltipVisible"); } catch (e) {}
 					try { $.DispatchEvent("DispatchPanelEvent", p, "onmouseout"); } catch (e) {}
 				}
-				log("native tooltips restored (inline opacity cleared)");
+				if (!quiet) log("native tooltips restored (inline opacity cleared)");
 			}
 		} catch (e) {}
 	}
@@ -1420,7 +1431,7 @@ function localAccountId(){
 	   bottom-right souls summary over our page) while the text keeps filling and the capture keeps reading — the
 	   same mechanism, and the same proof, as the TooltipManager hold above. Restored by clearing our inline write
 	   rather than forcing visible=true, so the stock show/hide rules apply again. */
-	function setLeakHidden(hide) {
+	function setLeakHidden(hide, quiet) {
 		if (!nativeRefs.found) findNativeRefs();
 		var p = nativeRefs.leak;
 		if (!ok(p)) return;
@@ -1435,17 +1446,41 @@ function localAccountId(){
 			} else {
 				if (now === null || now === undefined || String(now) === "") return;
 				p.style.opacity = null;
+				/* RELEASE ASKS THE GAME TO HIDE, NOT JUST US TO UN-HIDE (18:02 boot): while we held opacity 0 the
+				   game still considered the tooltip shown — the pass was mid-hover — so clearing our write alone
+				   leaves it painting (it painted bottom-right on the Career screen at 18:02:26). The stock
+				   onmouseout is the game's own hide path; dispatch it only in this branch, i.e. only when we
+				   actually held the panel, never on a tooltip the owner is legitimately hovering. The same
+				   dispatch holdNativeTooltips(false) already uses. */
+				try { p.RemoveClass("TooltipVisible"); } catch (e) {}
+				try { $.DispatchEvent("DispatchPanelEvent", p, "onmouseout"); } catch (e) {}
 			}
 		} catch (e) { return; }
-		log("leak panel " + (hide ? "hidden (opacity 0)" : "restored (inline opacity cleared)") + ": " + String(p.id || ""));
+		if (!quiet) log("leak panel " + (hide ? "hidden (opacity 0)" : "restored (inline opacity cleared)") + ": " + String(p.id || ""));
 	}
+	/* SAME-FRAME RE-HIDE, CALLED BY THE CAPTURE (2d_native.js hover/readTip). The 18:02 boot proved the watch
+	   cadence cannot close the flicker window on its own: the stock code re-shows the tooltip in the same frame
+	   as each capture hover, and every watch tick that found the opacity reset had left it painting since —
+	   62 re-hides in 16 seconds, several per second. So the capture re-asserts the holds immediately after each
+	   hover and read, in the same frame the tooltip was shown. This entry point is quiet (no log per call) and
+	   does nothing while the page is closed, so a capture running with the page closed leaves the native screen
+	   exactly as the game wants it. */
+	try {
+		$.PS2DRehideTooltips = function () {
+			if (!st.open) return;
+			setLeakHidden(true, true);
+			holdNativeTooltips(true, true);
+		};
+	} catch (e) { /* no shared scope */ }
 	/* THE WATCH CADENCE. 5 s is the steady state. While a graphs pass is running — 2d_native.js publishes
 	   $.PS2DGraphsPass from its setGraphState setter, on every way into and out of a pass — the native automation
 	   hovers a column every few frames and each hover can re-show the stock tooltip or the leak panel over our
-	   page, so the holds are re-asserted four times a second instead. The tick writes only on change
-	   (frontHost, setLeakHidden, holdNativeTooltips), so the faster cadence costs timer wakeups, not repaints. */
+	   page, so the holds are re-asserted twenty times a second instead. The primary defense is the capture's own
+	   same-frame re-hide ($.PS2DRehideTooltips above); this tick is the backstop for re-shows that land between
+	   capture actions. The tick writes only on change (frontHost, setLeakHidden, holdNativeTooltips), so the
+	   faster cadence costs timer wakeups, not repaints. */
 	var WATCH_S = 5;
-	var WATCH_PASS_S = 0.25;
+	var WATCH_PASS_S = 0.05;
 	function graphsPassActive() {
 		try { return !!$.PS2DGraphsPass; } catch (e) { return false; }
 	}
@@ -1471,8 +1506,8 @@ function localAccountId(){
 				// The same revert close() does, spelled out here because close() starts with bind() and these
 				// panels may already be gone: dropPage cancels this watch, restores the leak panel, the tooltip
 				// layer and the host child order, and deletes the CEF panel — every step of it guarded against
-				// dead panels.
-				dropPage();
+				// dead panels. cancelPass=true: the screen went away, so a running pass must stop hovering too.
+				dropPage(true);
 				setWaiting(false);
 				if (ok(ui.view)) { try { ui.view.RemoveClass("PSOn"); } catch (e) {} }
 				st.open = false;
@@ -1509,7 +1544,7 @@ function localAccountId(){
 		var onScreen = !!(ui.view && ui.view.BHasClass && ui.view.BHasClass("PSOn"));
 		if (st.open && !onScreen) {
 			log("the screen went away without this script (Esc): forgetting the old page");
-			dropPage();
+			dropPage(true);   // the screen went away: stop any running pass as on the watch-tick Esc path
 			st.open = false;
 		}
 
@@ -1612,7 +1647,7 @@ function localAccountId(){
 
 	function close() {
 		if (!bind()) return;
-		dropPage();
+		dropPage(true);   // a real close: cancel any running graphs pass so its hovers stop re-showing tooltips
 		setWaiting(false);
 		ui.view.RemoveClass("PSOn");
 		st.open = false;
