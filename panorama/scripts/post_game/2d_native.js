@@ -303,19 +303,36 @@ var N2D = (function () {
 	}
 
 	// The row's items as one string: the ids (or stems) of its filled slots, joined by "," in the container's order.
+	// LOGGED (2026-12-18): the first version failed silently on every route — no container, wrong panel type, the
+	// empty-slot class test, no id and no stem all returned "" with no line in the log, which is why "no items" had
+	// no evidence. Now: one summary line per row, plus a one-time detail probe of the first row's slots (panel type,
+	// slot classes, id route, stem route) so the next boot says which route fails on this client.
+	var itemsProbeDone = false;
 	function readItems(row) {
-		var container = null, kids = [], out = [], i;
+		var container = null, kids = [], out = [], i, detail = [];
 		try { container = row.FindChildTraverse("ItemsContainer"); } catch (e) { container = null; }
-		if (!ok(container)) return "";
+		if (!ok(container)) { say("items: no ItemsContainer under a row"); return ""; }
 		try { kids = container.Children ? container.Children() : []; } catch (e) { kids = []; }
 		for (i = 0; i < kids.length; i++) {
-			var icon = kids[i], type = "", id = "";
+			var icon = kids[i], type = "", id = "", idAttr = "", stem = "", cls = "";
 			if (!ok(icon)) continue;
 			try { type = String(icon.paneltype || ""); } catch (e) { type = ""; }
-			if (type !== "CitadelModIcon" || itemSlotEmpty(icon)) continue;
-			id = itemIdOf(icon) || itemStemOf(icon);
+			try { cls = (icon.BHasClass("isWeapon") ? "W" : "") + (icon.BHasClass("isArmor") ? "A" : "") + (icon.BHasClass("isTech") ? "T" : ""); } catch (e) { cls = "?"; }
+			if (type !== "CitadelModIcon" || itemSlotEmpty(icon)) {
+				if (!itemsProbeDone) detail.push(type + "[" + (cls || "-") + "] skipped");
+				continue;
+			}
+			idAttr = itemIdOf(icon);
+			stem = itemStemOf(icon);
+			id = idAttr || stem;
+			if (!itemsProbeDone) detail.push(type + "[" + (cls || "-") + "] id=" + (idAttr || "-") + " stem=" + (stem || "-"));
 			if (id) out.push(id);
 		}
+		if (!itemsProbeDone) {
+			itemsProbeDone = true;
+			say("items probe: container kids=" + kids.length + (detail.length ? " | " + detail.join(" | ") : ""));
+		}
+		say("items row: filled " + out.length + " of " + kids.length + (out.length ? " -> " + out.join(",") : ""));
 		return out.join(",");
 	}
 
