@@ -229,9 +229,94 @@ var N2D = (function () {
 			account: account,
 			personaname: personaname,
 			colour: colour,
+			items: readItems(row),
 			mvp: row.BHasClass("MVP_Rank1") ? 1 : row.BHasClass("MVP_Rank2") ? 2 : row.BHasClass("MVP_Rank3") ? 3 : 0,
 			totals: row.BHasClass("TotalsRow")
 		};
+	}
+
+	// ============================== THE ITEMS COLUMN ==============================
+	//
+	// WHAT THE STOCK ROW EXPOSES, from the probe of 2026-11-23 (detailed_postgame/live/20261123-item-icons-probe-6864.log):
+	// the row holds an #ItemsContainer of CitadelModIcon panels, empty slots included; an icon carries NO item id and NO
+	// name as a property or attribute, an empty slot's icon has none of the isWeapon/isArmor/isTech classes, and the
+	// item's art is the icon's #ModIconImage (s2r://panorama/images/items/<branch>/<name>_psd.vtex). The one place an
+	// item's identity exists natively beyond the art is the hover tooltip's text, which this pass does not open.
+	//
+	// SO AN ITEM IS READ AS ITS NUMERIC ID WHEN THE PANEL EXPOSES ONE — an attribute, a dialog variable or a property,
+	// each guarded, because none has been seen live and a client may expose one — and OTHERWISE as the IMAGE NAME STEM of
+	// its art ("…/items/weapon/spirit_shredder_bullets_psd.vtex" -> "spirit_shredder_bullets"). Empty slots are skipped by
+	// their class, a slot that reads neither an id nor a stem is skipped rather than guessed, and the slots are joined by
+	// "," in the container's own order (the stock order, which is purchase order). "" when nothing was read.
+	var ITEM_ID_ATTRS = ["itemid", "item_id", "item"];
+	var ITEM_ID_VARS = ["itemid", "item_id"];
+
+	// The numeric id the icon exposes, or "". Only all-digit answers count: the provider's ids are large numerics, never
+	// 0, so a defaulted 0 reads as absent rather than as an item.
+	function itemIdOf(icon) {
+		var i, text = "";
+		for (i = 0; i < ITEM_ID_ATTRS.length; i++) {
+			try { text = String(icon.GetAttributeString(ITEM_ID_ATTRS[i], "") || ""); } catch (e) { text = ""; }
+			if (/^\d+$/.test(text) && text !== "0") return text;
+			try { text = String(icon.GetAttributeInt(ITEM_ID_ATTRS[i], 0) || ""); } catch (e) { text = ""; }
+			if (/^\d+$/.test(text) && text !== "0") return text;
+		}
+		for (i = 0; i < ITEM_ID_VARS.length; i++) {
+			try { text = String(icon.GetDialogVariable(ITEM_ID_VARS[i]) || ""); } catch (e) { text = ""; }
+			if (/^\d+$/.test(text) && text !== "0") return text;
+		}
+		try { text = String(icon.itemid === undefined || icon.itemid === null ? "" : icon.itemid); } catch (e) { text = ""; }
+		return /^\d+$/.test(text) && text !== "0" ? text : "";
+	}
+
+	// The image name stem of the icon's art, or "". The art is read where a client puts it: the #ModIconImage child's
+	// src/texture/image attribute, and the icon's own inline background-image.
+	function itemStemOf(icon) {
+		var paths = [], image = null, attrs = ["src", "texture", "image"], i;
+		try { image = icon.FindChildTraverse("ModIconImage"); } catch (e) { image = null; }
+		if (ok(image)) {
+			for (i = 0; i < attrs.length; i++) {
+				try { paths.push(String(image.GetAttributeString(attrs[i], "") || "")); } catch (e) { /* next route */ }
+			}
+		}
+		try { paths.push(String(icon.style.backgroundImage || "")); } catch (e) { /* no inline art */ }
+		for (i = 0; i < paths.length; i++) {
+			var stem = stemOf(paths[i]);
+			if (stem) return stem;
+		}
+		return "";
+	}
+
+	// "url(\"s2r://panorama/images/items/weapon/spirit_shredder_bullets_psd.vtex\")" -> "spirit_shredder_bullets": the
+	// last path segment, without its extension and without the _psd the art files carry.
+	function stemOf(path) {
+		var hit = /([^\/()"']+)\.(?:vtex|vsvg|png|jpe?g|webp)(?:[?"']|$)/i.exec(String(path || ""));
+		if (!hit) return "";
+		var stem = hit[1];
+		return /_psd$/i.test(stem) ? stem.slice(0, stem.length - 4) : stem;
+	}
+
+	// An empty slot, by the same class test the Detailed PostGame board uses: none of isWeapon/isArmor/isTech. A class
+	// read that throws is not evidence of an empty slot.
+	function itemSlotEmpty(icon) {
+		try { return !icon.BHasClass("isWeapon") && !icon.BHasClass("isArmor") && !icon.BHasClass("isTech"); } catch (e) { return false; }
+	}
+
+	// The row's items as one string: the ids (or stems) of its filled slots, joined by "," in the container's order.
+	function readItems(row) {
+		var container = null, kids = [], out = [], i;
+		try { container = row.FindChildTraverse("ItemsContainer"); } catch (e) { container = null; }
+		if (!ok(container)) return "";
+		try { kids = container.Children ? container.Children() : []; } catch (e) { kids = []; }
+		for (i = 0; i < kids.length; i++) {
+			var icon = kids[i], type = "", id = "";
+			if (!ok(icon)) continue;
+			try { type = String(icon.paneltype || ""); } catch (e) { type = ""; }
+			if (type !== "CitadelModIcon" || itemSlotEmpty(icon)) continue;
+			id = itemIdOf(icon) || itemStemOf(icon);
+			if (id) out.push(id);
+		}
+		return out.join(",");
 	}
 
 	// One team's six rows and its totals row. The board's rule, kept: a team is readable when every child of
@@ -290,7 +375,10 @@ var N2D = (function () {
 					mvp_rank: row.mvp,
 					player_damage: row.stats.pdmg,
 					objective_damage: row.stats.odmg,
-					player_healing: row.healing + row.barrier
+					player_healing: row.healing + row.barrier,
+					// v4: the items column, as one string — the item ids (numeric when the panel exposes one, otherwise
+					// the image name stem) joined by ",", in the row's own slot order; "" when no items were read.
+					items: row.items || ""
 				};
 				// Absent stays absent: a row whose name label never filled is written without the key rather than
 				// with an empty string, so a reader can tell "the screen said nothing" from "the name is blank".
@@ -369,10 +457,11 @@ var N2D = (function () {
 	//
 	// EVERY FAILURE IS EMPTY, AND NOTHING IS EVER GUESSED. No `#Graphs`, no columns, a tooltip that does not parse, a
 	// column that does not answer within a few frames, two team rows that cannot be told apart (a Street Brawl ends every
-	// player on one soul total, so neither row is "team 0"): each of those voids its field. A band with one column missing
-	// is not shortened — the page draws it in column order, so a dropped column would move every later one and draw a lead
-	// that never happened. The band is every column or nothing. The souls by source are not all-or-nothing, because each
-	// entry carries its own slot and a missing player costs that player, not the field.
+	// player on one soul total, so neither row is "team 0"): each of those costs its own column, not the field. The band
+	// keeps the columns that did read — one element per column in column order, null where a column did not read, so no
+	// kept column shifts into another one's place — and is void only when no column read at all. The souls by source are
+	// not all-or-nothing either, because each entry carries its own slot and a missing player costs that player, not the
+	// field.
 	var TIP_ID = "PostGameGraphTooltip";
 	var FRAME_TRIES = 8;         // a tooltip fills a frame or two after its hover; eight frames unanswered is a miss
 	var TEAM_TOLERANCE = 0.005;  // the graph's last column can differ from the totals row by a few souls (live: 1 in 171,451)
@@ -802,7 +891,7 @@ var N2D = (function () {
 		if (tipUse.text) out.push("the token parse " + tipUse.text);
 		return out.length ? out.join(", ") : "nothing";
 	}
-	var graphFault = "";         // why the band pass gave up, if it did: "notooltip", "rows" or "pairing"
+	var graphFault = "";         // why the band pass gave up, if it did: "notooltip", "empty", "shape", "names" or "pairing" ("totals" maps to "pairing")
 	// THE LAST CLOCK THIS WHOLE PASS READ, whatever the type. Every type is read over the same forty columns, so the last
 	// column's clock is the match duration for all of them and a column's own clock is unique to it — which makes the
 	// previous clock the right evidence that a tooltip has been re-drawn, INCLUDING the first column after a type change,
@@ -1309,9 +1398,14 @@ var N2D = (function () {
 		   anyone is. So a missing map falls through to the pair and name routes instead of returning here. */
 		if (withColour && map.named) {
 			sums = sumByColour(tip, map);
-			if (!sums) return no("colour", "a colour on a row that names nobody on the scoreboard, or one player twice in a column");
-			how = "colours";
-		} else {
+			if (sums) how = "colours";
+		}
+		/* WHEN THE COLOUR ROUTE CANNOT ANSWER — no scoreboard colour names a player, or a row's colour names nobody on
+		   it, or one player twice — the column FALLS THROUGH to the routes that need no colour identity instead of being
+		   dropped: two rows pair against the team totals, and rows that carry text names are placed by those names, which
+		   is the text parse that answered before the colour map existed. A column drops only when none of the three
+		   routes can place it. */
+		if (!sums) {
 			var pair = pairOf(tip, totals);
 			if (pair) { sums = pair; how = "pair"; }
 			else {
@@ -1437,7 +1531,11 @@ var N2D = (function () {
 				},
 				take: function (got) {
 					prev = got.sig;
-					if (tip.time !== undefined && tip.time >= 0) { prevTime = tip.time; graphClock = tip.time; }
+					// `got` is what check() handed over, and it carries the tooltip's clock as `time`. This line used to
+					// read `tip.time` — but `tip` is check's own local and does not exist in this closure, so every take
+					// threw "ReferenceError: tip is not defined" before a single column was kept (live, match 155953240:
+					// forty columns read, forty takes thrown, "0 of 40 column(s) kept").
+					if (got.time !== undefined && got.time >= 0) { prevTime = got.time; graphClock = got.time; }
 					seen.kept++;
 					seen.how[got.how] = (seen.how[got.how] || 0) + 1;
 					if (!seen.few || got.rows < seen.few) seen.few = got.rows;
@@ -1540,34 +1638,43 @@ var N2D = (function () {
 				(why ? "; dropped " + why : "") +
 				"; read by " + by +
 				", colours " + map.named + " of " + map.total + " players named" + (map.twins ? " (" + map.twins + " shared)" : ""));
-			if (!allRead || !final) { failGraph(match, "soulsCollected", graphFault || "the band"); onDone(null, graphFault); return; }
-			var band = [];
-			for (var i = 0; i < last; i++) {
-				if (!pairs[i]) { failGraph(match, "soulsCollected", graphFault || "pairing"); onDone(null, graphFault || "pairing"); return; }   // a gap voids the field: a shifted band is a wrong lead
-				band.push(pairs[i][0] - pairs[i][1]);
-			}
-			band.push(final[0] - final[1]);
+			/* A PARTIAL BAND IS KEPT, NOT VOIDED. One element per column, in column order, and null where the column did
+			   not read — so a kept column never moves into an unread one's place and the lead drawn at a column is that
+			   column's own. The old rule voided all forty columns over one gap. THE HOST MUST PACK A null AS AN EMPTY
+			   ELEMENT, NOT AS 0 (Number(null) is 0): an empty element means "this column did not read", which is not a
+			   level game. The band is delivered when at least one column read. */
+			var band = [], i;
+			for (i = 0; i < last; i++) band.push(pairs[i] ? pairs[i][0] - pairs[i][1] : null);
+			band.push(final ? final[0] - final[1] : null);
+			if (!seen.kept) { failGraph(match, "soulsCollected", graphFault || "the band"); onDone(null, graphFault); return; }
 			/* THE FIRST SERIES, OUT OF THE HOVERS ALREADY SPENT. `soulsCollected` is what the band pass has just read at
 			   every column, so it is published here rather than read again by the type pass: forty more hovers would buy the
 			   page nothing it does not now have, and would push the series it draws the timeline from behind fifteen others.
 			   The rows are the two team numbers `columnTotals` resolved — not the tooltip's raw rows, whose team order is
-			   only known while `pairOf` is deciding it — so `slot` is the team and this series is `kind: "pair"`. */
-			var collected = [], resolved = resolveType(graphs, TYPE_SOULS);
-			for (i = 0; i < last; i++) {
-				collected.push({ t: times[i], rows: [
-					{ slot: 0, hero: 0, color: "", value: pairs[i][0] },
-					{ slot: 1, hero: 0, color: "", value: pairs[i][1] }
+			   only known while `pairOf` is deciding it — so `slot` is the team and this series is `kind: "pair"`.
+			   THE SERIES IS STILL ALL-OR-NOTHING, unlike the band: a series column carries its own clock, and a curve
+			   drawn through a column that never answered would be a lead that never happened. It is published only when
+			   every column read; a partial band records the shortfall in `failed` instead. */
+			if (allRead && seen.kept === cols.length) {
+				var collected = [], resolved = resolveType(graphs, TYPE_SOULS);
+				for (i = 0; i < last; i++) {
+					collected.push({ t: times[i], rows: [
+						{ slot: 0, hero: 0, color: "", value: pairs[i][0] },
+						{ slot: 1, hero: 0, color: "", value: pairs[i][1] }
+					] });
+				}
+				collected.push({ t: finalTime, rows: [
+					{ slot: 0, hero: 0, color: "", value: final[0] },
+					{ slot: 1, hero: 0, color: "", value: final[1] }
 				] });
+				publishGraph(match, {
+					id: "soulsCollected", label: typeName(TYPE_SOULS), engineId: resolved ? resolved.id : -1,
+					kind: "pair", unit: "souls", scale: 0,
+					columns: collected, total: [final[0], final[1]], at: Date.now()
+				});
+			} else {
+				failGraph(match, "soulsCollected", "a partial band: " + seen.kept + " of " + cols.length + " columns read");
 			}
-			collected.push({ t: finalTime, rows: [
-				{ slot: 0, hero: 0, color: "", value: final[0] },
-				{ slot: 1, hero: 0, color: "", value: final[1] }
-			] });
-			publishGraph(match, {
-				id: "soulsCollected", label: typeName(TYPE_SOULS), engineId: resolved ? resolved.id : -1,
-				kind: "pair", unit: "souls", scale: 0,
-				columns: collected, total: [final[0], final[1]], at: Date.now()
-			});
 			onDone(band, "");
 		});
 	}

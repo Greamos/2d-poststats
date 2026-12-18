@@ -89,7 +89,11 @@ function localAccountId(){
 	var GRAPH_TRIES = 240;   // 60 s: the whole menu is ~20–35 s of hovers, and a pass that ends early ends the stream
 
 	var DELIVERY_POLL = 0.25;  // seconds between looks at the shared board while a request is armed
-	var DELIVERY_TRIES = 80;   // 20 s: longer than a graphs pass takes, shorter than anyone waits for a board
+	var DELIVERY_TRIES = 1200; // 300 s at DELIVERY_POLL. The band is stamped into $.PS2DBoard when the graphs pass
+	                         // ENDS, and that pass takes ~3 min on this client (measured 2026-12-18: pass start
+	                         // 03:25:46, 15 of 17 types by 03:28:10) — the old 80 tries (20 s, commented "longer
+	                         // than a graphs pass takes") died before the band existed, so every band ask timed
+	                         // out with "never arrived". Still bounded: a page that moves on ends the watch early.
 	var GRAPH_WAIT_MS = 6000;  // how long a board delivery waits for the graphs pass, so one reload carries both
 	// WHICH BOARD AN AUTOMATIC OPEN LANDS ON. Three paths reopen without a press: the id arriving late (watch), the
 	// engine naming a different match (onNamed), and the repair after the page reports the wrong match (noteShown).
@@ -107,6 +111,9 @@ function localAccountId(){
 	var nonce = { seq: 0 };
 	var PING_FIRST = 1.5;  // seconds before the first look: the match body has not loaded at layout time
 	var PING_TRIES = 20;   // 30 s of looking, which is how long a cold post-game screen can take to name its match
+	// The retry-card escape hatch in watch() opens the map by itself when Valve's failure card is up.
+	// Owner decision 2026-12-18: never auto-open — the bottom-right button is the only way in.
+	var AUTO_OPEN = false;
 
 	var root = null;
 	var ui = { open: null, view: null, wait: null, page: null, ping: null };
@@ -186,17 +193,10 @@ function localAccountId(){
 	// `&you=` rides along: the helper learns whose match history to keep warm from it, and a fresh install has no other
 	// way to be told. An older helper ignores a parameter it does not read.
 	function announce(id) {
-		if (!id || id === ping.match || !ok(ui.ping)) return;
+		// The local companion (127.0.0.1:47615) was retired 2026-12-16 — the /seen ping hit a closed port.
+		// The page pings the box itself (pingLocal: POST /salt + GET /seen), so only the dedupe bookkeeping stays.
+		if (!id || id === ping.match) return;
 		ping.match = id;
-		ping.seq = ping.seq + 1;
-		var you = localAccountId();
-		var url = LOCAL + "/seen?m=" + id + "&n=" + ping.seq + (you ? "&you=" + encodeURIComponent(you) : "");
-		try {
-			ui.ping.SetImage(url);
-			log("asked the companion for match " + id);
-		} catch (e) {
-			log("companion request refused: " + (e && e.message ? e.message : e));
-		}
 	}
 
 	// THE BOARD IN THE QUERY, when the game's own scoreboard has been read for this match.
@@ -263,11 +263,12 @@ function localAccountId(){
 				// `%` is already %25 by now, so these three cannot be double-encoded.
 				name = name.replace(/~/g, "%7E").replace(/!/g, "%21").replace(/\./g, "%2E");
 			}
-			// v1 joined these with ","; v2 joins them with "." — eleven numbers and the name, in v1's order.
+			// v1 joined these with ","; v2+ joins them with "." — eleven numbers and the name, in v1's order.
+			// v4 inserts the build between mvp_rank and the name (the name stays last, the format's only free text).
 			rows.push([
 				slot, num(p.account_id), num(p.hero_id), num(p.net_worth), num(p.kills),
 				num(p.deaths), num(p.assists), num(p.player_damage), num(p.objective_damage),
-				num(p.player_healing), num(p.mvp_rank), name
+				num(p.player_healing), num(p.mvp_rank), itemsField(p), name
 			].join("."));
 		}
 		var score = mi.team_score || [];
@@ -278,7 +279,7 @@ function localAccountId(){
 		// band (not read), for sources (not read) and for sourcesHead (the panel gave no bucket names) — it means "no
 		// data", never zero.
 		var fields = [
-			"3",
+			"4",
 			num(mi.match_id || id),
 			num(mi.duration_s),
 			(mi.winning_team === null || mi.winning_team === undefined) ? "-1" : num(mi.winning_team),
@@ -309,17 +310,27 @@ function localAccountId(){
 		return isFinite(n) ? Math.round(n) : 0;
 	}
 
+	// v4 row field 11: the build, comma-joined, from the capture side's p.items — numeric item ids when the
+	// client exposes them, image name stems when it does not; empty when nothing read. Raw commas are safe:
+	// the row splits on "." and the whole payload is URI-encoded once at URL build. ~ ! . are stripped
+	// defensively because they would break the field structure.
+	function itemsField(p) {
+		var v = (p && p.items !== undefined && p.items !== null) ? String(p.items) : "";
+		return v.replace(/~/g, "").replace(/!/g, "").replace(/\./g, "");
+	}
+
 	// THE BAND: the team-0 soul lead at each stock graph column, in column order, signed (negative: team 1 leads). Read by
 	// `2d_native.js` from the souls graph; EMPTY when nothing could be read, which is not the same as a level game. The
-	// number of columns is the client's business — 40 on a current one — so nothing here assumes a count, and a single
-	// unreadable entry voids the field rather than shifting every column after it.
+	// number of columns is the client's business — 40 on a current one — so nothing here assumes a count. The capture
+	// side keeps partial bands now: an unreadable column packs as an EMPTY element (never 0 — Number(null) is 0), so no
+	// kept column shifts into another one's place.
 	function bandField(band) {
 		if (!band || !band.length) return "";
 		var out = [];
 		for (var i = 0; i < band.length; i++) {
+			if (band[i] === null || band[i] === undefined) { out.push(""); continue; }
 			var n = Number(band[i]);
-			if (!isFinite(n)) return "";
-			out.push(String(Math.round(n)));
+			out.push(isFinite(n) ? String(Math.round(n)) : "");
 		}
 		return out.join(".");
 	}
@@ -707,15 +718,9 @@ function localAccountId(){
 	// is the press that makes it a click: it fires exactly when a page opens with no id, which is exactly the case that
 	// used to show Valve's retry card with the wrong match behind it.
 	function claimClick() {
-		if (!ok(ui.ping)) return;
-		ping.seq = ping.seq + 1;
-		var you = localAccountId();
-		try {
-			ui.ping.SetImage(LOCAL + "/claim?n=" + ping.seq + (you ? "&you=" + encodeURIComponent(you) : ""));
-			log("no match id: asking the companion which tile was pressed");
-		} catch (e) {
-			log("claim refused: " + (e && e.message ? e.message : e));
-		}
+		// Retired with the companion (2026-12-16): the /claim ping hit a closed port. The pressed tile now
+		// reaches the URL as &t= from $.DPSPressedSpot (the dashboard probe), consumed in open().
+		log("no match id: companion retired; the page asks the box itself");
 	}
 
 	// Look for the match id on a slow timer until it appears. The id is filled asynchronously with the match body, so
@@ -742,7 +747,7 @@ function localAccountId(){
 		// slow probe above still catches an id that finally lands; and `st.auto` makes this one open per page
 		// lifetime, not one per probe, so a user who closes the map on a throttled page has closed it — the next look
 		// two seconds later does not reopen it. Nothing here fires when the card is absent.
-		if (!st.auto && failureCard()) {
+		if (AUTO_OPEN && !st.auto && failureCard()) {
 			st.auto = true;
 			if (!st.open) {
 				log("the game is throttling match details; opening the map instead of its retry card");
@@ -981,14 +986,23 @@ function localAccountId(){
 		if (!ok(ui.page) || !st.url) return false;
 		var now = deliveryFor(match);
 		if (!now) return false;
+		// THE URL SHAPE IS <base>?…&g=<query board>#g=<fragment board>#gs=<key>:<series>. A delivery that lands
+		// after the graph stream has started (the band is stamped when the pass ends, minutes in) must not append
+		// its #g= BEHIND the #gs= — the page reads the board fragment first — and must not drop the graph fragment
+		// the page is showing. So: keep the current #gs=, drop any old #g=, write the new #g= in front of it.
+		var url = String(st.url), gs = "", i = url.indexOf("#gs=");
+		if (i >= 0) { gs = url.slice(i); url = url.slice(0, i); }
+		var b = url.indexOf("#g=");
+		if (b >= 0) url = url.slice(0, b);
 		var frag = "#g=" + encodeURIComponent(now.payload);
+		var target = url + frag + gs;
 		try {
-			ui.page.SetURL(st.url + frag);
+			ui.page.SetURL(target);
 		} catch (e) {
 			log("the fragment was refused: " + (e && e.message ? e.message : e));
 			return false;
 		}
-		st.url = st.url + frag;
+		st.url = target;
 		if (now.board) st.boardInUrl = String(match);
 		if (now.band) st.bandInUrl = String(match);
 		log("sent match " + match + " to the open page over the fragment: " + now.count + " chars, no reload");
@@ -1153,6 +1167,118 @@ function localAccountId(){
 	// `forId` is the match a caller already knows, for the one path that must not re-derive it: the band delivery answers
 	// a page that named its own match, and `matchId()` on a throttled page can return "" — which would rebuild the URL
 	// without `&m=` and without `&g=` and navigate the map to nothing.
+	// DIAGNOSTIC (owner request 2026-12-18, rewritten after the first sweep proved useless): the summary panel that
+	// paints over our window lives OUTSIDE the post-game page subtree. The first version dumped every panel not
+	// under the page root — 6001 lines naming the whole UI — because `p.visible !== false` let everything through
+	// and `actualxpos`/`actualwidth` are not readable properties here (every line read `pos=, size=x`). This version
+	// probes which position/size/visibility APIs answer on this client (one `diag: api` line per sweep), skips
+	// hidden panels and the root's own ancestors, and logs only visible outside panels that overlap the page rect
+	// when rects are readable. Set DIAG_PANELS to false to silence.
+	var DIAG_PANELS = true;
+	function diagOutsidePanels() {
+		if (!DIAG_PANELS || !ok(root)) return;
+		var top = $.GetContextPanel(), guard = 0, up = null;
+		while (ok(top) && guard++ < 64) {
+			try { up = top.GetParent ? top.GetParent() : null; } catch (e) { up = null; }
+			if (!ok(up)) break;
+			top = up;
+		}
+		// The root's own ancestors CONTAIN our page; they cannot paint over it, so they are not leaks.
+		var ancestors = [], a = root, ag = 0;
+		while (ok(a) && ag++ < 64) {
+			ancestors.push(a);
+			try { a = a.GetParent ? a.GetParent() : null; } catch (e) { a = null; }
+		}
+		function isAncestor(p) {
+			for (var i = 0; i < ancestors.length; i++) if (ancestors[i] === p) return true;
+			return false;
+		}
+		var seen = 0;
+		function underRoot(p) {
+			var q = p, g2 = 0, up2 = null;
+			while (ok(q) && g2++ < 64) {
+				if (q === root) return true;
+				try { up2 = q.GetParent ? q.GetParent() : null; } catch (e) { up2 = null; }
+				if (!ok(up2)) return false;
+				q = up2;
+			}
+			return false;
+		}
+		function prop(p, name) {
+			try { var v = p[name]; if (v !== undefined && v !== null && String(v) !== "") return String(v); } catch (e) { /* attribute below */ }
+			try { return String(p.GetAttributeString ? p.GetAttributeString(name, "") : ""); } catch (e) { return ""; }
+		}
+		// Every candidate API is tried with try/catch; the `diag: api` line says which ones answered, so one boot
+		// tells us what this client actually exposes instead of guessing property names again.
+		function rectOf(p) {
+			var r = { x: "", y: "", w: "", h: "", via: "" };
+			try {
+				var pos = p.GetPositionWithinWindow ? p.GetPositionWithinWindow() : null;
+				if (pos && pos.length >= 2) { r.x = String(pos[0]); r.y = String(pos[1]); r.via = "GetPositionWithinWindow"; }
+			} catch (e) { /* try the properties below */ }
+			if (r.x === "") {
+				try {
+					if (p.actualxpos !== undefined && p.actualxpos !== null) {
+						r.x = String(p.actualxpos); r.y = String(p.actualypos); r.via = "actualxpos";
+					}
+				} catch (e) {}
+			}
+			try {
+				if (p.actuallayoutwidth !== undefined && p.actuallayoutwidth !== null) {
+					r.w = String(p.actuallayoutwidth); r.h = String(p.actuallayoutheight);
+					r.via += (r.via ? "+" : "") + "actuallayout";
+				} else if (p.actualwidth !== undefined && p.actualwidth !== null) {
+					r.w = String(p.actualwidth); r.h = String(p.actualheight);
+					r.via += (r.via ? "+" : "") + "actualwh";
+				} else if (p.contentwidth !== undefined && p.contentwidth !== null) {
+					r.w = String(p.contentwidth); r.h = String(p.contentheight);
+					r.via += (r.via ? "+" : "") + "contentwh";
+				}
+			} catch (e) {}
+			return r;
+		}
+		function visibleOf(p) {
+			try { if (p.BIsVisible) return { v: !!p.BIsVisible(), via: "BIsVisible" }; } catch (e) {}
+			try { return { v: p.visible !== false, via: "visible" }; } catch (e) { return { v: true, via: "none" }; }
+		}
+		var pagePanel = ok(ui.page) ? ui.page : root;
+		var pageRect = rectOf(pagePanel), pageVis = visibleOf(pagePanel);
+		log("diag: api page rect " + pageRect.x + "," + pageRect.y + " " + pageRect.w + "x" + pageRect.h +
+			" via " + (pageRect.via || "none") + "; visible via " + pageVis.via + "=" + pageVis.v);
+		var hidden = 0, logged = 0, capped = false;
+		function overlaps(r) {
+			// No readable rects on either side: log the panel and let the owner's eyes judge, rather than stay silent.
+			if (pageRect.w === "" || r.w === "" || pageRect.x === "" || r.x === "") return true;
+			var px = Number(pageRect.x), py = Number(pageRect.y), pw = Number(pageRect.w), ph = Number(pageRect.h);
+			var x = Number(r.x), y = Number(r.y), w = Number(r.w), h = Number(r.h);
+			if (!isFinite(px) || !isFinite(py) || !isFinite(pw) || !isFinite(ph) ||
+				!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) return true;
+			return x < px + pw && px < x + w && y < py + ph && py < y + h;
+		}
+		function walk(p, depth) {
+			if (!ok(p)) return;
+			if (seen > 20000) { capped = true; return; }
+			seen++;
+			var vis = visibleOf(p);
+			if (!vis.v) { hidden++; }
+			else if (!underRoot(p) && !isAncestor(p)) {
+				var r = rectOf(p);
+				if (overlaps(r)) {
+					logged++;
+					log("diag: outside depth=" + depth + " id=\"" + prop(p, "id") + "\" class=\"" + prop(p, "class") +
+						"\" type=" + prop(p, "paneltype") + " pos=" + r.x + "," + r.y + " size=" + r.w + "x" + r.h +
+						" vis=" + vis.via + (r.via ? " rect=" + r.via : ""));
+				}
+			}
+			var kids = [];
+			try { kids = p.Children ? p.Children() : []; } catch (e) { kids = []; }
+			for (var i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+		}
+		walk(top, 0);
+		log("diag: outside sweep done, " + seen + " panels walked, " + hidden + " hidden skipped, " + logged +
+			" visible outside panel(s) logged" + (capped ? " (CAP HIT)" : ""));
+	}
+
 	function open(src, force, manual, forId) {
 		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
@@ -1200,6 +1326,8 @@ function localAccountId(){
 		ui.view.AddClass("PSOn");           // visible BEFORE the panel exists, so CEF is given a real box
 		var panel = ensurePage();
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
+		diagOutsidePanels();
+		$.Schedule(1.5, function () { diagOutsidePanels(); });
 
 		var you = localAccountId();
 		/* THE NONCE IS A REPAIR, NOT A ROUTINE. The URL a press loads is `?v` (and the match), so the document is

@@ -11,7 +11,9 @@
    land in the top-left. Absolute, so it takes no room in the native page's own layout. It is `hittest="false"` in the
    layout: a full-page panel that accepts input would be a sheet of glass between the reader and the page's buttons. */
 .PSHost {
-	position: absolute;
+	/* `position: absolute` was here; the engine rejects it (console.log: "Invalid value for property
+	   'position': absolute"), so this rule only sizes the host. The merged shape still needs a verified way
+	   to keep the host from taking room in the page's flow — establish it with the debugger first. */
 	width: 100%;
 	height: 100%;
 }

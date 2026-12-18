@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 2D-POSTSTATS — the `&g=` v3 payload, encoded by the shipped encoder and decoded by an independent decoder.
+// 2D-POSTSTATS — the `&g=` v4 payload, encoded by the shipped encoder and decoded by an independent decoder.
 //
 // WHY THIS FILE EXISTS. The page's decoder is being written against the spec in parallel with the encoder, so the one
 // thing worth proving is that the spec as written is enough: take a `$.PS2DBoard` shaped like the real one, encode it
@@ -95,7 +95,7 @@ function loadHost(file, board) {
     extractVar(source, "DELIVERY_POLL"), extractVar(source, "DELIVERY_TRIES"), extractVar(source, "GRAPH_WAIT_MS"),
     extractVar(source, "WANT_BOARD"), extractVar(source, "WANT_BAND"), extractVar(source, "AUTO_SRC"),
     extractVar(source, "st"),
-    "bucketNames", "nameField", "boardPayload", "num", "bandField", "sourcesField", "sourcesHeadField",
+    "bucketNames", "nameField", "boardPayload", "num", "itemsField", "bandField", "sourcesField", "sourcesHeadField",
     "boardId", "graphsSettled", "deliveryFor", "deliveryReady", "deliverNow", "sendFragment", "watchDelivery",
     "askBoard", "askBand", "ask"
   ].map((one) => (one.startsWith("var ") ? one : extract(source, one))).join("\n\n");
@@ -124,7 +124,7 @@ function loadHost(file, board) {
 
 function loadEncoder(file) {
   const source = fs.readFileSync(file, "utf8");
-  const code = ["bucketNames", "nameField", "boardPayload", "num", "bandField", "sourcesField", "sourcesHeadField"]
+  const code = ["bucketNames", "nameField", "boardPayload", "num", "itemsField", "bandField", "sourcesField", "sourcesHeadField"]
     .map((name) => extract(source, name)).join("\n\n");
   // The shipped encoder reads `$.PS2DBoard` and nothing else from the engine, so a plain object is a faithful `$` here.
   const make = new Function("$", code + "\nreturn { boardPayload: boardPayload };");
@@ -140,7 +140,8 @@ function loadEncoder(file) {
 // THE CONTRACT, as the page team was given it:
 //   fields joined by "~", items inside a field by ".", rows by "!"
 //   version, match_id, duration_s, winning_team, score0, score1, at, rows, band, sources, len
-//   rows:    "slot.account.hero.net_worth.kills.deaths.assists.player_damage.objective_damage.player_healing.mvp_rank.name"
+//   rows:    "slot.account.hero.net_worth.kills.deaths.assists.player_damage.objective_damage.player_healing.mvp_rank.items.name"
+//            (v4: items — comma-joined ids or image stems, empty when none — sits between mvp_rank and the name)
 //   band:    the team-0 soul lead per graph column, signed, "."-joined, any count
 //   sources: "slot.b.b.b…" per player, "!"-joined, any count of buckets
 //   len:     the payload's own length in characters, last
@@ -148,7 +149,7 @@ function decode(encoded) {
   const payload = decodeURIComponent(encoded);
   const fields = payload.split("~");
   assert.strictEqual(fields.length, 12, "a v3 payload has twelve fields, this has " + fields.length);
-  assert.strictEqual(fields[0], "3", "the first field is the version, and it must be the literal 3");
+  assert.strictEqual(fields[0], "4", "the first field is the version, and it must be the literal 4");
 
   const blank = (value) => value === "";
   const numbers = (value, what) => {
@@ -161,14 +162,16 @@ function decode(encoded) {
 
   const rows = fields[7] === "" ? [] : fields[7].split("!").map((row) => {
     const parts = row.split(".");
-    assert.strictEqual(parts.length, 12, "a row is eleven numbers and a name: " + JSON.stringify(row));
+    assert.strictEqual(parts.length, 13, "a v4 row is eleven numbers, the items, and a name: " + JSON.stringify(row));
     const numbersOnly = parts.slice(0, 11);
     numbersOnly.forEach((value, i) => assert.ok(/^-?\d+$/.test(value), "row part " + i + " is an integer: " + JSON.stringify(value)));
+    assert.ok(/^$|^[0-9a-z_,]+$/i.test(parts[11]), "items is empty or comma-joined ids/stems: " + JSON.stringify(parts[11]));
     return {
       slot: Number(parts[0]), account: Number(parts[1]), hero: Number(parts[2]), net_worth: Number(parts[3]),
       kills: Number(parts[4]), deaths: Number(parts[5]), assists: Number(parts[6]), player_damage: Number(parts[7]),
       objective_damage: Number(parts[8]), player_healing: Number(parts[9]), mvp_rank: Number(parts[10]),
-      name: name(parts[11])
+      items: parts[11],
+      name: name(parts[12])
     };
   });
 
@@ -185,7 +188,12 @@ function decode(encoded) {
     score1: fields[5],
     at: fields[6],
     rows: rows,
-    band: blank(fields[8]) ? [] : numbers(fields[8], "the band"),
+    // v4: partial bands are legal — an empty element is a column that did not read (null), never a 0.
+    band: blank(fields[8]) ? [] : fields[8].split(".").map((value) => {
+      if (value === "") return null;
+      assert.ok(/^-?\d+$/.test(value), "a band column is an integer or empty: " + JSON.stringify(fields[8]));
+      return Number(value);
+    }),
     sources: blank(fields[9]) ? [] : fields[9].split("!").map((entry) => {
       const parts = entry.split(".");
       assert.ok(parts.length >= 2, "a souls-by-source entry is a slot and at least one bucket: " + JSON.stringify(entry));
@@ -221,6 +229,10 @@ function player(slot, team, extra) {
 function board(over) {
   const players = [];
   for (let slot = 0; slot < 12; slot++) players.push(player(slot, slot < 6 ? 0 : 1));
+  // v4 items: empty, numeric ids, and image stems all exercised (stems are what current clients expose).
+  players.forEach((p, slot) => {
+    p.items = slot % 3 === 0 ? "" : slot % 3 === 1 ? "1764146857,3862866912" : "spirit_shredder_bullets,infuser";
+  });
   return Object.assign({
     id: "155574694",
     at: 1766332800000,
@@ -304,7 +316,7 @@ function roundTrip(label, encoder, one, expect) {
   const encoded = encodeURIComponent(payload);
   const got = decode(encoded);
 
-  assert.strictEqual(got.version, "3");
+  assert.strictEqual(got.version, "4");
   assert.ok(got.lengthOk, label + ": len says " + got.len + " but the payload is " + payload.length + " characters");
   assert.strictEqual(got.match_id, String(expect.match_id));
   assert.strictEqual(got.duration_s, String(expect.duration_s));
@@ -331,11 +343,13 @@ function roundTrip(label, encoder, one, expect) {
     assert.strictEqual(row.objective_damage, round(p.objective_damage));
     assert.strictEqual(row.player_healing, round(p.player_healing));
     assert.strictEqual(row.mvp_rank, round(p.mvp_rank));
+    assert.strictEqual(row.items, String(p.items || "").replace(/[~!.]/g, ""), label + ": row " + i + " items");
     assert.strictEqual(row.name, p.personaname || "", label + ": row " + i + " name");
   });
 
   // The band: same count, same order, same signs.
-  assert.deepStrictEqual(got.band, (one.band || []).map(round), label + ": band survived in column order");
+  assert.deepStrictEqual(got.band, (one.band || []).map((v) => (v === null || v === undefined ? null : round(v))),
+    label + ": band survived in column order, unread columns null");
 
   // The souls by source: same slots, and every player's numbers aligned to the one dictionary of names.
   if (!(one.sources || []).length) {
@@ -373,9 +387,9 @@ function main() {
   const metaAt = argv.indexOf("--metadata");
   const metadata = metaAt >= 0 ? argv[metaAt + 1] : "";
 
-  console.log("encoder: " + path.relative(process.cwd(), file) + " (boardPayload, num, bandField, sourcesField)");
-  assert.ok(encoder.version && encoder.version[1] === "3",
-    "the shipped encoder does not write version \"3\": this test would prove the wrong contract");
+  console.log("encoder: " + path.relative(process.cwd(), file) + " (boardPayload, num, itemsField, bandField, sourcesField)");
+  assert.ok(encoder.version && encoder.version[1] === "4",
+    "the shipped encoder does not write version \"4\": this test would prove the wrong contract");
   console.log("version: " + encoder.version[1] + " (the first field of every payload)");
   console.log("");
 
@@ -394,7 +408,7 @@ function main() {
   const fullLen = line("full", fullRun.payload);
   console.log("");
   console.log("the same board, past and present, and the empty-field case:");
-  const boardLen = line("v3 board only", boardPayloadOnly);
+  const boardLen = line("v4 board only", boardPayloadOnly);
   const v1Full = v1({ band: [], sources: [] });
   const v1Len = line("v1 board only", v1Full);
   console.log("  → v1 spent " + (v1Len - v1Full.length) + " characters being escaped (" + v1Len + " encoded for " +
@@ -402,7 +416,8 @@ function main() {
     boardPayloadOnly.length + " raw), so the same twelve rows are " + (v1Len - boardLen) + " characters shorter in the URL.");
   console.log("  → the band and the souls by source then ride along in that same payload for nothing: " +
     fullRun.payload.length + " raw / " + fullLen + " encoded, still no character that needs escaping.");
-  console.log("  → no %2C anywhere in the URL: " + (fullRun.encoded.indexOf("%2C") < 0));
+  console.log("  → %2C appears only from the v4 items commas: " + (fullRun.encoded.indexOf("%2C") >= 0) +
+    " (each costs 2 extra characters; the ids and stems themselves need no escaping)");
   console.log("");
 
   // 2. A BOARD AND NOTHING ELSE: the band and the souls by source are the empty string, which the page reads as "no data".
@@ -473,7 +488,7 @@ function main() {
   const padded = (() => {
     // The first ten fields of a payload whose rows, band and sources are all empty, then the length computed the way the
     // encoder computes it, so the check is honest.
-    const head = ["3", "155574694", "3074", "-1", "", "", "1766332800000", "", "", "", ""].join("~");
+    const head = ["4", "155574694", "3074", "-1", "", "", "1766332800000", "", "", "", ""].join("~");
     let len = "";
     for (let i = 0; i < 3; i++) { const next = String(head.length + 1 + len.length); if (next === len) break; len = next; }
     return head + "~" + len;
@@ -485,6 +500,16 @@ function main() {
   assert.deepStrictEqual(hollowDecoded.sourcesHead, []);
   assert.ok(hollowDecoded.lengthOk);
   console.log("  ok  rows/band/sources/sourcesHead all empty decodes to no rows and no data, and len still checks out");
+  console.log("");
+
+  // 4b. A PARTIAL BAND: unread columns are null end to end — packed as empty elements, decoded as null, never 0.
+  console.log("a partial band — unread columns stay null, never 0:");
+  const partial = board({ band: [100, null, -50, null, 25], sources: [] });
+  const partialRun = roundTrip("partial band", encoder, partial, {
+    match_id: 155574694, duration_s: 3074, winning_team: 0, score0: "42", score1: "31", rows: new Array(12)
+  });
+  assert.deepStrictEqual(partialRun.decoded.band, [100, null, -50, null, 25], "unread columns round-trip as null");
+  assert.ok(partialRun.payload.split("~")[8].indexOf("..") >= 0, "the unread columns pack as empty elements");
   console.log("");
 
   // 5. A URL CUT SHORT IS VISIBLE, which is the only reason the length is in the payload at all. Whatever the channel
@@ -528,7 +553,7 @@ function main() {
   ["1", "2", "3", "4", "5", "6", "7"].forEach((i) => {
     assert.strictEqual(wasSent[i], willSend[i], "field " + i + " is unchanged by the pass");
   });
-  assert.strictEqual(willSend[0], "3");
+  assert.strictEqual(willSend[0], "4");
   const afterDecoded = decode(encodeURIComponent(willSend.join("~")));
   assert.deepStrictEqual(afterDecoded.band, band(40), "and it decodes");
   assert.strictEqual(afterDecoded.rows.length, 12);
@@ -1085,8 +1110,10 @@ function main() {
     // AND THE REFUSALS, each with the reason the pass will quote.
     openTip = tooltipOf([clockRow("39:33"), playerRow(RED, "1,000", "50%"), playerRow("RGB(9, 9, 9)", "1,000", "50%")]);
     const stranger = api.columnTotals(api.readTip(), map, match, totals, false);
-    assert.strictEqual(stranger.pair, null, "a colour no player has drops the column");
-    assert.strictEqual(stranger.why, "colour");
+    assert.strictEqual(stranger.pair, null, "a colour no player has still drops the column when no route answers");
+    // The colour route now falls through to the pair and name routes before dropping, so the quoted reason is the
+    // last route's — "names" here, not "colour" (capture side fallthrough, 2026-12-18).
+    assert.strictEqual(stranger.why, "names");
     const twins = api.colourMapFor({ id: "2", teams: [{ rows: [{ colour: RED }, { colour: RED }], totals: {} },
       { rows: [{ colour: BLUE }], totals: {} }] });
     assert.strictEqual(twins.by[RED].twin, true, "two players on one colour are marked, not guessed between");
