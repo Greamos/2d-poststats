@@ -115,8 +115,11 @@ function localAccountId(){
 	var PING_FIRST = 1.5;  // seconds before the first look: the match body has not loaded at layout time
 	var PING_TRIES = 20;   // 30 s of looking, which is how long a cold post-game screen can take to name its match
 	// The retry-card escape hatch in watch() opens the map by itself when Valve's failure card is up.
-	// Owner decision 2026-12-18: never auto-open — the bottom-right button is the only way in.
-	var AUTO_OPEN = false;
+	// Owner decision 2026-12-18 (morning): never auto-open — the bottom-right button is the only way in.
+	// Owner decision 2026-12-18 (evening), reversed: auto-open on the retry card again — he was getting
+	// stuck on the game's black wait screen when Valve throttled match details, and earlier builds used
+	// to open the map by themselves there. The button still works everywhere else.
+	var AUTO_OPEN = true;
 
 	var root = null;
 	var ui = { open: null, view: null, wait: null, page: null, ping: null };
