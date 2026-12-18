@@ -1144,6 +1144,10 @@ function localAccountId(){
 	}
 
 	function dropPage() {
+		// The leak hide belongs to the page that is going away: restore the native panel and stop re-asserting.
+		// close(), the Esc path and every re-open all come through here, so one call site covers them all.
+		leakWatch(false);
+		setLeakHidden(false);
 		// A new document has nothing: the graph stream's bookkeeping belongs to the panel that is going away.
 		st.gsent = {};
 		st.gmatch = "";
@@ -1289,6 +1293,49 @@ function localAccountId(){
 			" visible outside panel(s) logged" + (capped ? " (CAP HIT)" : ""));
 	}
 
+	// THE BOTTOM-RIGHT LEAK, identified 2026-12-18 from the owner's screenshot plus the diag's text lines: the
+	// native PostGameGraphTooltip (CitadelTooltipGraphPlayerNetWorth under TooltipManager, 483x236) sits visible
+	// at the bottom right with the souls summary ("32:39", "Hidden King 219,209 (54%)", "Archmother 185,252
+	// (46%)", "404,461") painted over our page. It is a tooltip, so the game can re-show it: while our page is
+	// open we keep it hidden (re-asserted every 5 s) and restore it when the page goes away, so the native
+	// screen behaves normally again.
+	var LEAK_IDS = ["PostGameGraphTooltip"];
+	var leakTimer = null;
+	function eachLeakPanel(fn) {
+		var top = $.GetContextPanel(), guard = 0, up = null;
+		while (ok(top) && guard++ < 64) {
+			try { up = top.GetParent ? top.GetParent() : null; } catch (e) { up = null; }
+			if (!ok(up)) break;
+			top = up;
+		}
+		function walk(p) {
+			if (!ok(p)) return;
+			var id = "";
+			try { id = String(p.id || ""); } catch (e) {}
+			if (id && LEAK_IDS.indexOf(id) >= 0) { try { fn(p); } catch (e) {} }
+			var kids = [];
+			try { kids = p.Children ? p.Children() : []; } catch (e) { kids = []; }
+			for (var i = 0; i < kids.length; i++) walk(kids[i]);
+		}
+		walk(top);
+	}
+	function setLeakHidden(hide) {
+		eachLeakPanel(function (p) {
+			try { p.visible = !hide; } catch (e) {}
+			log("leak panel " + (hide ? "hidden" : "restored") + ": " + String(p.id || ""));
+		});
+	}
+	function leakWatch(on) {
+		if (leakTimer) { try { $.CancelScheduled(leakTimer); } catch (e) {} leakTimer = null; }
+		if (!on) return;
+		leakTimer = $.Schedule(5, function () {
+			leakTimer = null;
+			if (!st.open) return;
+			setLeakHidden(true);
+			leakWatch(true);
+		});
+	}
+
 	function open(src, force, manual, forId) {
 		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
@@ -1338,6 +1385,8 @@ function localAccountId(){
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
 		diagOutsidePanels();
 		$.Schedule(1.5, function () { diagOutsidePanels(); });
+		setLeakHidden(true);
+		leakWatch(true);
 
 		var you = localAccountId();
 		/* THE NONCE IS A REPAIR, NOT A ROUTINE. The URL a press loads is `?v` (and the match), so the document is
