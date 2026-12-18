@@ -86,7 +86,10 @@ function localAccountId(){
 	   page asks once, after it has the board, and applies each series to the document it already has. */
 	var WANT_GRAPHS = "2DPS:WANT:GRAPHS";
 	var GRAPH_POLL = 0.25;   // seconds between looks at the shared graphs while a stream is running
-	var GRAPH_TRIES = 240;   // 60 s: the whole menu is ~20–35 s of hovers, and a pass that ends early ends the stream
+	var GRAPH_TRIES = 1200;  // 300 s at GRAPH_POLL. The old 240 (60 s, commented "the whole menu is ~20-35 s of
+	                         // hovers") died at 03:34:35 with 8 of 17 series sent while the pass was still reading
+	                         // (measured 2026-12-18: pass end 03:35:53, 17 of 17 in hand) — 9 series never reached
+	                         // the page. Same budget as the delivery watch; a moved-on page still ends it early.
 
 	var DELIVERY_POLL = 0.25;  // seconds between looks at the shared board while a request is armed
 	var DELIVERY_TRIES = 1200; // 300 s at DELIVERY_POLL. The band is stamped into $.PS2DBoard when the graphs pass
@@ -1263,10 +1266,17 @@ function localAccountId(){
 			if (!vis.v) { hidden++; }
 			else if (!underRoot(p) && !isAncestor(p)) {
 				var r = rectOf(p);
-				if (overlaps(r)) {
+				var w = Number(r.w), h = Number(r.h), pw = Number(pageRect.w), ph = Number(pageRect.h);
+				// A 0x0 panel paints nothing, and a panel the size of the whole page is a background or container
+				// BEHIND it, not a leak over it — both only add noise (the first rewritten sweep still logged 3623
+				// lines, most of them 0x0 or full-screen). Their children are still walked and logged on their own.
+				var noise = (isFinite(w) && isFinite(h) && (w === 0 || h === 0)) ||
+					(isFinite(w) && isFinite(h) && isFinite(pw) && isFinite(ph) && pw > 0 && ph > 0 && w * h >= 0.9 * pw * ph);
+				if (!noise && overlaps(r)) {
 					logged++;
 					log("diag: outside depth=" + depth + " id=\"" + prop(p, "id") + "\" class=\"" + prop(p, "class") +
 						"\" type=" + prop(p, "paneltype") + " pos=" + r.x + "," + r.y + " size=" + r.w + "x" + r.h +
+						" text=\"" + prop(p, "text").slice(0, 60) + "\"" +
 						" vis=" + vis.via + (r.via ? " rect=" + r.via : ""));
 				}
 			}
