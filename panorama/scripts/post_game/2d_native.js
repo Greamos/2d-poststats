@@ -1705,6 +1705,77 @@ var N2D = (function () {
 	// panel, "")` throws "Event arguments could not be parsed", so the argument list is what the engine refuses, not the
 	// event name. Each form gets its own try and the first that does not throw wins — and which one it was is logged, so the
 	// next session does not have to rediscover it. Whether the graph then changed is still only ever the row count.
+	// TAB FORCING (owner request 2026-12-18, log-proven): the 04:40 boot's graphs pass read 0 of 17 types while the
+	// band read 40 columns fine — the type dropdown's menu and the stock tooltip only answer on the carousel screen
+	// that is SHOWN, and that boot the native screen never sat on Graphs. Tree reads (graphRoot, columns, rows) work
+	// from any screen — the carousel keeps all four — but menus and tooltips only answer on the shown one. So before
+	// the graphs pass we press the nav button for the Graphs screen, and restore the reader's screen in over().
+	// Buttons are identified by their tooltip text ("Scoreboard", "Graphs", … — the owner's screenshot shows the
+	// "Scoreboard" tooltip on the nav row), pressed with the same three forms pressSwitchPage uses.
+	var screenState = { current: null, saved: null };
+	var forcingScreen = false, lastForceAt = 0;
+	function navButtons() {
+		var root = page();
+		var nav = ok(root) ? root.FindChildTraverse("CarouselNavItems") : null;
+		if (!ok(nav)) return [];
+		var kids = [];
+		try { kids = nav.Children ? nav.Children() : []; } catch (e) { kids = []; }
+		return kids;
+	}
+	function navName(btn) {
+		var attrs = ["tooltip_text", "tooltiptext", "tooltip"], i, v = "";
+		for (i = 0; i < attrs.length; i++) {
+			try { v = String(btn.GetAttributeString(attrs[i], "") || ""); } catch (e) { v = ""; }
+			if (v) return v;
+		}
+		return "";
+	}
+	function pressNavButton(btn, why) {
+		var forms = [
+			function () { $.DispatchEvent("Activated", btn); },
+			function () { if (typeof btn.SetFocus !== "function") throw new Error("no SetFocus"); btn.SetFocus(); },
+			function () { $.DispatchEvent("Activate", btn); },
+			function () { $.DispatchEvent("DispatchPanelEvent", btn, "onactivate"); }
+		];
+		for (var i = 0; i < forms.length; i++) {
+			try {
+				forms[i]();
+				if (DUMP) say("dump: tab press accepted form " + i + " — " + why);
+				return true;
+			} catch (e) {
+				if (DUMP) say("dump: tab press form " + i + " threw: " + e);
+			}
+		}
+		return false;
+	}
+	function forceScreen(name, why) {
+		var btns = navButtons(), i, nm;
+		for (i = 0; i < btns.length; i++) {
+			nm = navName(btns[i]);
+			if (DUMP) say("dump: nav button " + i + " tooltip=\"" + nm + "\"");
+			if (nm && nm.toLowerCase() === String(name).toLowerCase()) {
+				screenState.saved = (screenState.current === null ? 0 : screenState.current);
+				forcingScreen = true; lastForceAt = Date.now();
+				var okPress = pressNavButton(btns[i], why);
+				forcingScreen = false;
+				if (okPress) say("tab: forced \"" + name + "\" screen — " + why);
+				return okPress;
+			}
+		}
+		if (DUMP) say("dump: tab force: no nav button named \"" + name + "\" (" + btns.length + " buttons)");
+		return false;
+	}
+	function restoreScreen() {
+		var btns = navButtons(), idx = screenState.saved;
+		if (idx === null || idx === undefined) return;
+		if (!btns.length || !btns[idx]) { if (DUMP) say("dump: tab restore: no button at index " + idx); return; }
+		forcingScreen = true; lastForceAt = Date.now();
+		var okPress = pressNavButton(btns[idx], "restore the reader's screen");
+		forcingScreen = false;
+		if (okPress) say("tab: restored screen index " + idx);
+		screenState.saved = null;
+	}
+
 	function pressSwitchPage(graphs, why) {
 		var panel = ok(graphs) ? graphs.FindChildTraverse("SwitchPage") : null;
 		if (!ok(panel)) { if (DUMP) say("dump: SwitchPage press: no #SwitchPage to press (" + why + ")"); return false; }
@@ -2139,6 +2210,7 @@ var N2D = (function () {
 		// because the host waits on it to know whether a re-open could carry a band yet. Without it, a page whose graph can
 		// never be read would be told "not yet" forever, and the board it asked for would never be delivered.
 		function over() {
+			restoreScreen();   // put the reader back on the carousel screen they were on before the pass
 			var done = boardNow(match);
 			if (done) done.graphsAt = Date.now();
 			graphsEnded(match);     // and the graph slot says the same, so a page waiting on a series stops waiting
@@ -2152,6 +2224,10 @@ var N2D = (function () {
 			over();
 			return;
 		}
+		// TAB FORCING: the dropdown menu and the stock tooltip only answer on the shown carousel screen, so put the
+		// native screen on Graphs before touching anything (0 of 17 types on the 04:40 boot without it). over()
+		// restores the reader's screen on every way out.
+		forceScreen("Graphs", "graphs pass");
 		graphState = state;   // from here a wake can cancel this pass; the two ways out above own nothing to cancel
 		// WHAT THE READER HAD, READ BEFORE ANYTHING IS TOUCHED. The label is what the dropdown shows (the only readable form
 		// on this client); the view is filled by the pass's first tooltip, because 2 rows is the team view.
@@ -2281,6 +2357,14 @@ var N2D = (function () {
 	// One wake at a time: any chain already looking is cancelled first, because two chains would double every read and
 	// the graphs and the tooltip are single-surface — two readers would fight over the same hover.
 	function wake(cause, id) {
+		// Our own tab presses fire the screen-pick event too: never re-enter the whole wake from one (it would cancel
+		// the pass we just started). Track the reader's screen index from the event arg when it is a number.
+		if (forcingScreen) return;
+		if ((cause === "screen-pick" || cause === "CitadelPostGameSelectScreenIndex") && Date.now() - lastForceAt < 800) {
+			if (typeof id === "number") screenState.current = id;
+			return;
+		}
+		if (cause === "CitadelPostGameSelectScreenIndex" && typeof id === "number") screenState.current = id;
 		var text = String(id === undefined || id === null ? "" : id);
 		if (/^[1-9]\d{5,19}$/.test(text)) named = text;
 		lastWake = Date.now();
@@ -2310,7 +2394,10 @@ var N2D = (function () {
 		if (!ok(panel) || panel === hookedOn) return;
 		hookedOn = panel;
 		try {
-			$.RegisterEventHandler("CitadelPostGameSelectScreenIndex", panel, function () { wake("screen-pick"); });
+			$.RegisterEventHandler("CitadelPostGameSelectScreenIndex", panel, function (p, a) {
+				if (typeof a === "number") screenState.current = a;
+				wake("screen-pick", a);
+			});
 		} catch (e) {
 			say("the screen-pick event is not available here: " + e);
 		}
