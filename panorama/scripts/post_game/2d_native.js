@@ -271,20 +271,45 @@ var N2D = (function () {
 		return /^\d+$/.test(text) && text !== "0" ? text : "";
 	}
 
-	// The image name stem of the icon's art, or "". The art is read where a client puts it: the #ModIconImage child's
-	// src/texture/image attribute, and the icon's own inline background-image.
+	// The image name stem of the icon's art, or "". ROUTES, in order: the #ModIconImage child's src/defaultsrc/
+	// texture/image attribute (the route the 2026-11-23 probe documented), then a breadth-first walk of the icon's
+	// whole subtree reading those attributes and the inline background-image on every panel. The walk is the route
+	// QOLLOCK's item mirror uses (ql_item_mirror/sources.js _findFirstImageSrcInTree) and it is the one that reads
+	// this client's art: the 12/18 15:57 probe showed every filled slot as id=- stem=- on the first route while
+	// QOLLOCK read the same icons fine in the same session. Bounded (64 panels, depth 6) — an icon is a handful of
+	// panels and a runaway walk costs more than the read. `itemStemRoute` records which route answered, for the
+	// one-time probe line in readItems.
+	var itemStemRoute = "";
 	function itemStemOf(icon) {
-		var paths = [], image = null, attrs = ["src", "texture", "image"], i;
+		var attrs = ["src", "defaultsrc", "texture", "image"], i;
+		var image = null;
 		try { image = icon.FindChildTraverse("ModIconImage"); } catch (e) { image = null; }
 		if (ok(image)) {
 			for (i = 0; i < attrs.length; i++) {
-				try { paths.push(String(image.GetAttributeString(attrs[i], "") || "")); } catch (e) { /* next route */ }
+				var v = "";
+				try { v = String(image.GetAttributeString(attrs[i], "") || ""); } catch (e) { /* next attribute */ }
+				var hit = stemOf(v);
+				if (hit) { itemStemRoute = "#ModIconImage " + attrs[i]; return hit; }
 			}
 		}
-		try { paths.push(String(icon.style.backgroundImage || "")); } catch (e) { /* no inline art */ }
-		for (i = 0; i < paths.length; i++) {
-			var stem = stemOf(paths[i]);
-			if (stem) return stem;
+		var queue = [{ p: icon, d: 0 }], guard = 0;
+		while (queue.length && guard++ < 64) {
+			var cur = queue.shift();
+			if (!ok(cur.p)) continue;
+			for (i = 0; i < attrs.length; i++) {
+				var av = "";
+				try { av = String(cur.p.GetAttributeString(attrs[i], "") || ""); } catch (e) { /* next attribute */ }
+				var h1 = stemOf(av);
+				if (h1) { itemStemRoute = "subtree " + attrs[i] + " (depth " + cur.d + ")"; return h1; }
+			}
+			var bg = "";
+			try { bg = String(cur.p.style.backgroundImage || ""); } catch (e) { /* no inline art */ }
+			var h2 = stemOf(bg);
+			if (h2) { itemStemRoute = "subtree background-image (depth " + cur.d + ")"; return h2; }
+			if (cur.d >= 6) continue;
+			var kids = [];
+			try { kids = cur.p.Children ? cur.p.Children() : []; } catch (e) { kids = []; }
+			for (i = 0; i < kids.length; i++) queue.push({ p: kids[i], d: cur.d + 1 });
 		}
 		return "";
 	}
@@ -327,7 +352,7 @@ var N2D = (function () {
 			idAttr = itemIdOf(icon);
 			stem = itemStemOf(icon);
 			id = idAttr || stem;
-			if (!itemsProbeDone) detail.push(type + "[" + (cls || "-") + "] id=" + (idAttr || "-") + " stem=" + (stem || "-"));
+			if (!itemsProbeDone) detail.push(type + "[" + (cls || "-") + "] id=" + (idAttr || "-") + " stem=" + (stem || "-") + (stem ? " via " + itemStemRoute : ""));
 			if (id) out.push(id);
 		}
 		if (!itemsProbeDone) {
@@ -1723,6 +1748,84 @@ var N2D = (function () {
 	// "Scoreboard" tooltip on the nav row), pressed with the same three forms pressSwitchPage uses.
 	var screenState = { current: null, saved: null };
 	var forcingScreen = false, lastForceAt = 0;
+	/* INDEX-BASED TAB FORCING (the pak-197 plan, implemented 2026-12-18 from the 15:57 boot log). On this client
+	   every nav button's tooltip attributes read empty, so forceScreen's name match cannot fire. What DOES read on
+	   this client, from the same boot's page dump: the carousel's screens are named children of #ScreensCarousel
+	   (MVPScreen, Team1Screen, Team2Screen, ScoreboardScreen, GraphsScreen), and every nav press fires
+	   CitadelPostGameSelectScreenIndex with the shown screen's index — which hook() already records in
+	   screenState.current (pak 195), even while forcingScreen. The sweep below presses each nav button once per
+	   page life, reads which screen the event names, and caches name -> button index; forceScreen then presses the
+	   index. The name-based path stays the first attempt — it works on clients whose attributes read. */
+	var navIndexByName = {}, navButtonByScreen = {}, navMapDone = false;
+	function carouselScreens() {
+		var root = page();
+		var car = ok(root) ? root.FindChildTraverse("ScreensCarousel") : null;
+		var kids = [];
+		try { kids = ok(car) && car.Children ? car.Children() : []; } catch (e) { kids = []; }
+		return kids;
+	}
+	function screenNameOf(panel) {
+		var id = "";
+		try { id = String(panel.id || ""); } catch (e) { id = ""; }
+		return id.replace(/Screen$/i, "");
+	}
+	/* DUMP-gated: what the carousel root looks like after a press — each screen's name, visibility and class — so
+	   the next boot's log shows which shown-screen signal this client actually exposes, whether or not the
+	   screen-pick event fired for a synthetic press. */
+	function dumpScreenStates(tag) {
+		if (!DUMP) return;
+		var screens = carouselScreens();
+		for (var i = 0; i < screens.length; i++) {
+			var vis = "?", cls = "";
+			try { vis = String(screens[i].visible); } catch (e) { /* unreadable */ }
+			try { cls = String(screens[i].GetAttributeString("class", "") || ""); } catch (e) { /* unreadable */ }
+			say("dump: tab map " + tag + ": screen " + i + " " + screenNameOf(screens[i]) + " visible=" + vis + " class=\"" + cls + "\"");
+		}
+	}
+	/* THE MAPPING SWEEP, once per page life — five presses, not per pass. Each press is wrapped in the same guards
+	   forceScreen uses, so the sweep cannot re-enter wake: forcingScreen around the press, and lastForceAt stamped
+	   so the 800 ms window in wake swallows any late screen-pick event. A mapping is recorded only when the event
+	   index CHANGED across the press — a stale read must not map five buttons to one screen. The reader's screen is
+	   put back at the end. If the event proves asynchronous on a client, the sync reads map nothing and the
+	   DUMP screen-state dumps plus the settled re-read at +0.5 s are what the next boot's log answers with. */
+	function mapNavButtons(why) {
+		if (navMapDone) return;
+		navMapDone = true;
+		var btns = navButtons(), screens = carouselScreens();
+		var readerScreen = screenState.current;
+		say("tab force: mapping " + btns.length + " nav buttons to screens (" + why + ")");
+		for (var i = 0; i < btns.length; i++) {
+			var before = screenState.current;
+			forcingScreen = true; lastForceAt = Date.now();
+			var pressed = pressNavButton(btns[i], "map nav index " + i);
+			forcingScreen = false; lastForceAt = Date.now();
+			var idx = screenState.current;
+			var changed = (idx !== before);
+			var name = (changed && typeof idx === "number" && screens[idx]) ? screenNameOf(screens[idx]) : "";
+			if (name) { navIndexByName[name.toLowerCase()] = i; navButtonByScreen[idx] = i; }
+			say("tab force: nav index " + i + " " + (name ? "shows " + name :
+				(changed ? "changed the screen index to " + idx + " (unnamed screen)" : "gave no screen-pick change (still " + before + ")")) +
+				(pressed ? "" : " (press refused)"));
+			dumpScreenStates("after press " + i);
+		}
+		// Put the reader back on the screen they were on before the sweep.
+		if (typeof readerScreen === "number" && btns.length) {
+			var back = navButtonByScreen[readerScreen];
+			if (back === undefined) back = readerScreen;
+			if (btns[back]) {
+				forcingScreen = true; lastForceAt = Date.now();
+				pressNavButton(btns[back], "restore the reader's screen after the mapping sweep");
+				forcingScreen = false; lastForceAt = Date.now();
+			}
+		}
+		// Settled re-read: if the screen-pick event lands late, this is where the log says so.
+		$.Schedule(0.5, function () {
+			var idx = screenState.current, screens2 = carouselScreens();
+			var name = (typeof idx === "number" && screens2[idx]) ? screenNameOf(screens2[idx]) : "";
+			if (DUMP) say("dump: tab map settled: shown screen index " + idx + (name ? " (\"" + name + "\")" : ""));
+			dumpScreenStates("settled");
+		});
+	}
 	function navButtons() {
 		var root = page();
 		var nav = ok(root) ? root.FindChildTraverse("CarouselNavItems") : null;
@@ -1757,21 +1860,35 @@ var N2D = (function () {
 		}
 		return false;
 	}
+	/* THE SHARED PRESS PATH for every synthetic nav press: save the reader's screen, guard the press so the
+	   screen-pick event it fires cannot re-enter wake (forcingScreen, plus lastForceAt for the 800 ms window),
+	   and log. Used by the name match, the index fallback and the mapping sweep's restore. */
+	function pressNavIndex(i, btns, name, why) {
+		screenState.saved = (screenState.current === null ? 0 : screenState.current);
+		forcingScreen = true; lastForceAt = Date.now();
+		var okPress = pressNavButton(btns[i], why);
+		forcingScreen = false; lastForceAt = Date.now();
+		if (okPress) say("tab: forced \"" + name + "\" screen (nav index " + i + ") — " + why);
+		return okPress;
+	}
 	function forceScreen(name, why) {
 		var btns = navButtons(), i, nm;
 		for (i = 0; i < btns.length; i++) {
 			nm = navName(btns[i]);
 			if (DUMP) say("dump: nav button " + i + " tooltip=\"" + nm + "\"");
 			if (nm && nm.toLowerCase() === String(name).toLowerCase()) {
-				screenState.saved = (screenState.current === null ? 0 : screenState.current);
-				forcingScreen = true; lastForceAt = Date.now();
-				var okPress = pressNavButton(btns[i], why);
-				forcingScreen = false;
-				if (okPress) say("tab: forced \"" + name + "\" screen — " + why);
-				return okPress;
+				return pressNavIndex(i, btns, name, why);
 			}
 		}
 		if (DUMP) say("dump: tab force: no nav button named \"" + name + "\" (" + btns.length + " buttons)");
+		/* THE INDEX FALLBACK: the mapping sweep's cached answer for this screen name, learned once per page life
+		   by pressing each button and reading the screen-pick event's index. */
+		var want = String(name).toLowerCase();
+		if (navIndexByName[want] === undefined && !navMapDone) mapNavButtons(why);
+		if (navIndexByName[want] !== undefined && btns[navIndexByName[want]]) {
+			say("tab force: index " + navIndexByName[want] + " shows " + name + " — pressing it (" + why + ")");
+			return pressNavIndex(navIndexByName[want], btns, name, why);
+		}
 		// IDENTIFICATION DUMP (2026-12-18): every nav button's tooltip attributes read empty on this client, so the
 		// name match above cannot fire. Dump every probed attribute of every button so the next log maps button
 		// index -> screen, and forceScreen can then press by index instead of by name.
@@ -1786,16 +1903,23 @@ var N2D = (function () {
 				say("dump: nav button " + i + " attrs: " + (vals.length ? vals.join(" ") : "(all empty)"));
 			}
 		}
+		if (navMapDone && navIndexByName[want] === undefined) {
+			say("tab force: no index mapping for \"" + name + "\" — the sweep found no readable shown-screen signal (see the dump: tab map lines)");
+		}
 		return false;
 	}
 	function restoreScreen() {
 		var btns = navButtons(), idx = screenState.saved;
 		if (idx === null || idx === undefined) return;
-		if (!btns.length || !btns[idx]) { if (DUMP) say("dump: tab restore: no button at index " + idx); return; }
+		// screenState.saved is a SCREEN index (the event's arg); press the button the sweep learned for it, or the
+		// old assumption (button index == screen index) when no mapping exists.
+		var back = navButtonByScreen[idx];
+		if (back === undefined) back = idx;
+		if (!btns.length || !btns[back]) { if (DUMP) say("dump: tab restore: no button at index " + back); return; }
 		forcingScreen = true; lastForceAt = Date.now();
-		var okPress = pressNavButton(btns[idx], "restore the reader's screen");
+		var okPress = pressNavButton(btns[back], "restore the reader's screen");
 		forcingScreen = false;
-		if (okPress) say("tab: restored screen index " + idx);
+		if (okPress) say("tab: restored screen index " + idx + " (nav index " + back + ")");
 		screenState.saved = null;
 	}
 

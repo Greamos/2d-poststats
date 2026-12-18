@@ -1300,7 +1300,8 @@ function localAccountId(){
 	// at the bottom right with the souls summary ("32:39", "Hidden King 219,209 (54%)", "Archmother 185,252
 	// (46%)", "404,461") painted over our page. It is a tooltip, so the game can re-show it: while our page is
 	// open we keep it hidden (re-asserted on every watch tick) and restore it when the page goes away, so the native
-	// screen behaves normally again.
+	// screen behaves normally again. Hidden by OPACITY, not visible — see setLeakHidden: this panel is the capture's
+	// own graph tooltip, and visible=false makes every tooltip read refuse it.
 	var LEAK_IDS = ["PostGameGraphTooltip"];
 	var leakTimer = null;
 	/* Panel refs are found once per page life (one full-tree walk) and then only written, so the 5 s watch is cheap.
@@ -1411,19 +1412,32 @@ function localAccountId(){
 			}
 		} catch (e) {}
 	}
+	/* HIDE THE LEAK PANEL BY OPACITY, NEVER BY visible. The panel is PostGameGraphTooltip — the very tooltip the
+	   capture reads (2d_native.js TIP_ID) — and the 12/18 15:57 boot proved what visible=false costs: in the minute
+	   BEFORE the page was opened the band and soulsBySource each read 40 of 40 columns; from the first hide onwards
+	   every one of the 15 remaining types voided at column 0 with "the tooltip is not visible", because readTip
+	   refuses a panel whose visible is false. Opacity 0 hides the painting exactly as visible=false did (the
+	   bottom-right souls summary over our page) while the text keeps filling and the capture keeps reading — the
+	   same mechanism, and the same proof, as the TooltipManager hold above. Restored by clearing our inline write
+	   rather than forcing visible=true, so the stock show/hide rules apply again. */
 	function setLeakHidden(hide) {
 		if (!nativeRefs.found) findNativeRefs();
 		var p = nativeRefs.leak;
 		if (!ok(p)) return;
-		var want = !hide;
 		try {
-			/* WRITE ONLY ON CHANGE, same reasoning as frontHost: the game can re-show the leak panel between ticks,
-			   so a tick that finds it already in the wanted state writes nothing, and one that finds it changed
-			   re-asserts. The log line below becomes a change record instead of an every-tick heartbeat. */
-			if (p.visible === want) return;
-			p.visible = want;
+			/* WRITE ONLY ON CHANGE: the stock show path can rewrite inline opacity between ticks, so a tick that
+			   finds the wanted value already there writes nothing, and one that finds it changed re-asserts. */
+			var now = null;
+			try { now = p.style.opacity; } catch (e) { /* unreadable: write anyway */ }
+			if (hide) {
+				if (String(now) === "0") return;
+				p.style.opacity = "0";
+			} else {
+				if (now === null || now === undefined || String(now) === "") return;
+				p.style.opacity = null;
+			}
 		} catch (e) { return; }
-		log("leak panel " + (hide ? "hidden" : "restored") + ": " + String(p.id || ""));
+		log("leak panel " + (hide ? "hidden (opacity 0)" : "restored (inline opacity cleared)") + ": " + String(p.id || ""));
 	}
 	/* THE WATCH CADENCE. 5 s is the steady state. While a graphs pass is running — 2d_native.js publishes
 	   $.PS2DGraphsPass from its setGraphState setter, on every way into and out of a pass — the native automation
