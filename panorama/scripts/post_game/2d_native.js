@@ -1763,6 +1763,20 @@ var N2D = (function () {
 			}
 		}
 		if (DUMP) say("dump: tab force: no nav button named \"" + name + "\" (" + btns.length + " buttons)");
+		// IDENTIFICATION DUMP (2026-12-18): every nav button's tooltip attributes read empty on this client, so the
+		// name match above cannot fire. Dump every probed attribute of every button so the next log maps button
+		// index -> screen, and forceScreen can then press by index instead of by name.
+		if (DUMP) {
+			for (i = 0; i < btns.length; i++) {
+				var vals = [], a2;
+				for (a2 = 0; a2 < ATTRS.length; a2++) {
+					var v2 = "";
+					try { v2 = String(btns[i].GetAttributeString(ATTRS[a2], "") || ""); } catch (e) { v2 = ""; }
+					if (v2) vals.push(ATTRS[a2] + "=" + v2.slice(0, 40));
+				}
+				say("dump: nav button " + i + " attrs: " + (vals.length ? vals.join(" ") : "(all empty)"));
+			}
+		}
 		return false;
 	}
 	function restoreScreen() {
