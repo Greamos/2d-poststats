@@ -1144,10 +1144,11 @@ function localAccountId(){
 	}
 
 	function dropPage() {
-		// The leak hide belongs to the page that is going away: restore the native panel and stop re-asserting.
-		// close(), the Esc path and every re-open all come through here, so one call site covers them all.
+		// The leak hide and the tooltip hold belong to the page that is going away: restore both and stop
+		// re-asserting. close(), the Esc path and every re-open all come through here, so one call site covers them.
 		leakWatch(false);
 		setLeakHidden(false);
+		holdNativeTooltips(false);
 		// A new document has nothing: the graph stream's bookkeeping belongs to the panel that is going away.
 		st.gsent = {};
 		st.gmatch = "";
@@ -1301,7 +1302,10 @@ function localAccountId(){
 	// screen behaves normally again.
 	var LEAK_IDS = ["PostGameGraphTooltip"];
 	var leakTimer = null;
-	function eachLeakPanel(fn) {
+	/* Panel refs are found once per page life (one full-tree walk) and then only written, so the 5 s watch is cheap.
+	   found=false forces a re-walk on the next open in case the engine rebuilt the tree. */
+	var nativeRefs = { tooltipManager: null, leak: null, host: null, found: false };
+	function findNativeRefs() {
 		var top = $.GetContextPanel(), guard = 0, up = null;
 		while (ok(top) && guard++ < 64) {
 			try { up = top.GetParent ? top.GetParent() : null; } catch (e) { up = null; }
@@ -1312,18 +1316,54 @@ function localAccountId(){
 			if (!ok(p)) return;
 			var id = "";
 			try { id = String(p.id || ""); } catch (e) {}
-			if (id && LEAK_IDS.indexOf(id) >= 0) { try { fn(p); } catch (e) {} }
+			if (id === "TooltipManager") nativeRefs.tooltipManager = p;
+			if (LEAK_IDS.indexOf(id) >= 0) nativeRefs.leak = p;
 			var kids = [];
 			try { kids = p.Children ? p.Children() : []; } catch (e) { kids = []; }
 			for (var i = 0; i < kids.length; i++) walk(kids[i]);
 		}
 		walk(top);
+		try { nativeRefs.host = ok(ui.view) ? ui.view.GetParent() : null; } catch (e) {}
+		nativeRefs.found = true;
+	}
+	/* KEEP OUR PAGE IN FRONT (owner request 2026-12-18): the capture's native automation switches the post-game
+	   screen's tabs and opens stock tooltips while it reads, and the owner sees those native screens flash around
+	   our page. PSHost is a sibling of the native page children, so native content can paint over our CEF page:
+	   move the host to the front of the page root and re-assert visibility on every watch tick. */
+	function frontHost() {
+		try {
+			var host = nativeRefs.host;
+			if (ok(host)) {
+				host.visible = true;
+				if (ok(ui.view)) ui.view.visible = true;
+				if (ok(ui.page)) ui.page.visible = true;
+			}
+			if (ok(host) && ok(root) && host.GetParent() === root) {
+				var n = root.GetChildCount ? root.GetChildCount() : 0;
+				if (n > 1 && root.GetChild(n - 1) !== host) root.MoveChildAfter(host, root.GetChild(n - 1));
+			}
+		} catch (e) { /* z-order is a nicety; the page still works */ }
+	}
+	/* HOLD THE STOCK TOOLTIP LAYER AT OPACITY 0 while our page is open — the reference board's method
+	   (detailed_postgame AGENTS.md: "the TooltipManager layer is held at opacity 0, then set back to '1', never
+	   null"). Tooltip text still fills at opacity 0, so the capture's per-column reads keep working, but nothing
+	   paints over our page: this hides both the graphs automation and the bottom-right souls summary. Restored to
+	   the explicit value "1" in dropPage — a null write leaves opacity 0 hidden live. */
+	function holdNativeTooltips(on) {
+		if (!nativeRefs.found) findNativeRefs();
+		var tm = nativeRefs.tooltipManager;
+		if (!ok(tm)) return;
+		try {
+			tm.style.opacity = on ? "0" : "1";
+			log("native tooltips " + (on ? "held at opacity 0" : "restored to 1"));
+		} catch (e) {}
 	}
 	function setLeakHidden(hide) {
-		eachLeakPanel(function (p) {
-			try { p.visible = !hide; } catch (e) {}
-			log("leak panel " + (hide ? "hidden" : "restored") + ": " + String(p.id || ""));
-		});
+		if (!nativeRefs.found) findNativeRefs();
+		var p = nativeRefs.leak;
+		if (!ok(p)) return;
+		try { p.visible = !hide; } catch (e) {}
+		log("leak panel " + (hide ? "hidden" : "restored") + ": " + String(p.id || ""));
 	}
 	function leakWatch(on) {
 		if (leakTimer) { try { $.CancelScheduled(leakTimer); } catch (e) {} leakTimer = null; }
@@ -1332,6 +1372,8 @@ function localAccountId(){
 			leakTimer = null;
 			if (!st.open) return;
 			setLeakHidden(true);
+			holdNativeTooltips(true);
+			frontHost();
 			leakWatch(true);
 		});
 	}
@@ -1385,7 +1427,10 @@ function localAccountId(){
 		if (!panel) { ui.view.RemoveClass("PSOn"); log("could not create the page panel"); return; }
 		diagOutsidePanels();
 		$.Schedule(1.5, function () { diagOutsidePanels(); });
+		nativeRefs.found = false;   // the engine may have rebuilt the tree since the last open
 		setLeakHidden(true);
+		holdNativeTooltips(true);
+		frontHost();
 		leakWatch(true);
 
 		var you = localAccountId();

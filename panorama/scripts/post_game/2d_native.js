@@ -79,7 +79,9 @@ var N2D = (function () {
 	var lastWake = 0;      // ms of the last wake: the idle look never wakes more often than IDLE_WAKE_MS
 
 	function ok(panel) { return !!(panel && panel.IsValid && panel.IsValid()); }
-	function say(msg) { $.Msg(TAG + " " + msg); }
+	// STRIP FOR RELEASE: verbose capture logging (items rows, per-column view dumps). Set false and those lines stop.
+	var DEBUG_CAPTURE = true;
+	function say(msg) { if (!DEBUG_CAPTURE && /^(items |dump: view)/.test(msg)) return; $.Msg(TAG + " " + msg); }
 	// "36,028" and "1 234" are text; the number is the digits. Same rule the board uses.
 	function num(text) {
 		var n = parseInt(String(text === undefined || text === null ? "" : text).replace(/[^0-9-]/g, ""), 10);
