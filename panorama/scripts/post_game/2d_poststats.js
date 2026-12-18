@@ -1524,6 +1524,14 @@ function localAccountId(){
 	function open(src, force, manual, forId) {
 		var which = src === 1 ? 1 : 0;
 		if (!bind()) { log("the page's panels are not there; nothing to open"); return; }
+		/* A PRESS ON THE GAME'S RETRY CARD (18:25 boot): Valve throttles CitadelMatchDetails, the page draws its
+		   AsyncFailureContainer and #MatchID stays empty. The press must still open — the no-id path below — and
+		   the log must show the press arrived, because a throttled click that never reaches this function looks
+		   identical to one that does. failureCard() is the honest signal (a visible RetryButton under
+		   AsyncFailureContainer), never a timeout of our own invention. */
+		var throttled = failureCard();
+		if (manual) log("button press received" + (throttled ? " — the game's retry card is up (Valve is throttling match details)" : ""));
+		if (throttled) log("the game is throttling match details; opening anyway and saying so in the URL (&throttled=1) — the page should show the wait honestly instead of a black panel");
 		var id = String(forId || "") || matchId();
 		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
 		// little while before requesting more"), and when it does, #MatchID stays empty and the scoreboard is a retry
@@ -1600,7 +1608,7 @@ function localAccountId(){
 		// payload are the rows and the band (see PAYLOAD_V2.md).
 		st.boardInUrl = (g && g.split("~")[7]) ? String(id) : "";
 		st.bandInUrl = (g && g.split("~")[8]) ? String(id) : "";
-		var url = DESIGNS[which] + "?v=" + VERSION +
+		var url = DESIGNS[which] + "?v=" + VERSION + (throttled ? "&throttled=1" : "") +
 			// `&k=1` SAYS A PAK OPENED THIS PANEL, on our board only. The page uses it to let the game answer before it
 			// asks the box: the board is read a second or two after the press, so without this the first load spends a
 			// start and a parse on a match whose twelve rows the game is about to hand over anyway. Sage's page reads

@@ -530,6 +530,12 @@ var N2D = (function () {
 	   marked failed with the reason through failUnreadTypes, so the page stops waiting for it from the game.
 	   Set true to bring the type and source passes back on a client where screen forcing works. */
 	var SLOW_GRAPH_TYPES = false;
+	/* NAV-PRESS DIAGNOSTICS, OFF BY DEFAULT (18:25 boot). The tab probe and the mapping sweep press the carousel
+	   nav buttons — and on this client those presses REALLY switch the visible screen: the 18:25 boot opened the
+	   graph window by itself when the owner opened a match and left the carousel off the Scoreboard screen,
+	   which is also what broke that boot's fast band scan. A diagnostic that visibly moves the owner's screen is
+	   off unless explicitly enabled. forceScreen's name-based path is not a diagnostic and stays. */
+	var DIAG_TABS = false;
 	var TEAM_TOLERANCE = 0.005;  // the graph's last column can differ from the totals row by a few souls (live: 1 in 171,451)
 	var SHOWN_CLASS = "TooltipVisible";
 	// THE TOOLTIP'S SHAPE, from the client's own dump of 2026-12-17 15:26 (FINDINGS.md §46). It has NO row class, NO
@@ -697,7 +703,12 @@ var N2D = (function () {
 	//
 	// TURN IT OFF: set DUMP to false (or delete this block and the three call sites) once the shape is known. It reads
 	// panels and logs; it keeps no state anything else consults, it schedules nothing, and it cancels nothing.
-	var DUMP = true;             // diagnostic: remove or set false once the shape is known
+	var DUMP = false;            // release build: the shape is known. The 18:25 boot answered the open probes —
+	                             // the item icon carries no readable id/stem/art attribute anywhere in its subtree
+	                             // (ModIconImage present, every attribute and inline style empty), and no shown-screen
+	                             // signal reads on the carousel — so the DUMP-gated walkers (page dump, replay sweep
+	                             // of ~4000 panels every wake, tab probe) are off. Re-enable for one boot if a new
+	                             // shape question appears.
 	/* LINES PER PAGE SHOW. It was 700, and that was enough for three deep dumps of the graph area — 222 `dump:` lines have
 	   been read out of the console and every one of them was the graph. The one-shot PAGE dump below is 4000, and it runs
 	   FIRST (see readGraphs), so this ceiling has to sit above it or the page would be cut off exactly where the question is:
@@ -1577,6 +1588,7 @@ var N2D = (function () {
 		var last = cols.length - 1, t0 = Date.now();
 		var pairs = [], times = [], final = null, finalTime = -1;
 		var prevSig = "", kept = 0, retries = 0, frames = 0;
+		var lastFault = "", lastSig = "";   // the why, for the one always-on failure line (DUMP is off in release)
 		/* The last column first: it is the identification read (its pair must match the team totals) and its row
 		   count is the probe bookkeeping passBand keeps for restoreGraph. */
 		var order = [-1], i;
@@ -1586,7 +1598,8 @@ var N2D = (function () {
 		function finish(band, why) {
 			var ms = Date.now() - t0;
 			if (!band) {
-				say("fast band scan: no band (" + why + ") after " + ms + " ms, " + kept + " of " + cols.length +
+				say("fast band scan: no band (" + why + "; last tooltip: " + (lastFault || "no fault recorded") +
+					(lastSig ? " | " + lastSig : "") + ") after " + ms + " ms, " + kept + " of " + cols.length +
 					" columns — the slow pass reads it");
 				onDone(null);
 				return;
@@ -1603,6 +1616,8 @@ var N2D = (function () {
 			try { hover(col); } catch (e) { /* counted as a failed read below */ }
 			var tip = null, got = null;
 			try { tip = readTip(); } catch (e) { tip = null; }
+			lastFault = tipFault;
+			if (tip) lastSig = String(tip.sig).slice(0, 140);
 			if (tip && tip.rows.length && tip.sig !== prevSig) {
 				try { got = columnTotals(tip, map, match, totals, isLast); } catch (e) { got = null; }
 			}
@@ -1936,7 +1951,7 @@ var N2D = (function () {
 	   screenState.current (pak 195), even while forcingScreen. The sweep below presses each nav button once per
 	   page life, reads which screen the event names, and caches name -> button index; forceScreen then presses the
 	   index. The name-based path stays the first attempt — it works on clients whose attributes read. */
-	var navIndexByName = {}, navButtonByScreen = {}, navMapDone = false;
+	var navIndexByName = {}, navButtonByScreen = {}, navMapDone = false, mapNavWarned = false;
 	function carouselScreens() {
 		var root = page();
 		var car = ok(root) ? root.FindChildTraverse("ScreensCarousel") : null;
@@ -1985,7 +2000,7 @@ var N2D = (function () {
 	   the next boot's log shows which form actually presses and what changes on the carousel when it does.
 	   DUMP-gated, once per page life, inside the sweep's guards. */
 	function probeNavPressForms(btns) {
-		if (!DUMP || !btns.length) return;
+		if (!DUMP || !DIAG_TABS || !btns.length) return;
 		var forms = [
 			["DispatchEvent Activated", function (b) { $.DispatchEvent("Activated", b); }],
 			["DispatchPanelEvent onactivate", function (b) { $.DispatchEvent("DispatchPanelEvent", b, "onactivate"); }],
@@ -2010,6 +2025,14 @@ var N2D = (function () {
 	   DUMP screen-state dumps plus the settled re-read at +0.5 s are what the next boot's log answers with. */
 	function mapNavButtons(why) {
 		if (navMapDone) return;
+		if (!DIAG_TABS) {
+			/* No sweep, no presses: the mapping is a diagnostic and the presses are visible screen switches. */
+			if (!mapNavWarned) {
+				mapNavWarned = true;
+				say("tab force: nav-press diagnostics are off (DIAG_TABS=false) — no mapping sweep, no presses");
+			}
+			return;
+		}
 		navMapDone = true;
 		var btns = navButtons(), screens = carouselScreens();
 		var readerScreen = screenState.current;
@@ -2107,7 +2130,9 @@ var N2D = (function () {
 		}
 		if (DUMP) say("dump: tab force: no nav button named \"" + name + "\" (" + btns.length + " buttons)");
 		/* THE INDEX FALLBACK: the mapping sweep's cached answer for this screen name, learned once per page life
-		   by pressing each button and reading the screen-pick event's index. */
+		   by pressing each button and reading the screen-pick event's index. Gated by DIAG_TABS — the sweep
+		   presses every nav button, and on this client those presses visibly switch the owner's carousel. */
+		if (!DIAG_TABS) return false;
 		var want = String(name).toLowerCase();
 		if (navIndexByName[want] === undefined && !navMapDone) mapNavButtons(why);
 		if (navIndexByName[want] !== undefined && btns[navIndexByName[want]]) {
@@ -2607,7 +2632,10 @@ var N2D = (function () {
 		// TAB FORCING: the dropdown menu and the stock tooltip only answer on the shown carousel screen, so put the
 		// native screen on Graphs before touching anything (0 of 17 types on the 04:40 boot without it). over()
 		// restores the reader's screen on every way out.
-		forceScreen("Graphs", "graphs pass");
+		/* Screen forcing only matters for the slow type capture (off by default): the fast band scan and the
+		   passBand fallback read the graph from whatever screen is shown, and every synthetic nav press is a
+		   visible screen switch on this client (the 18:25 boot opened the graph window by itself). */
+		if (SLOW_GRAPH_TYPES) forceScreen("Graphs", "graphs pass");
 		setGraphState(state);   // from here a wake can cancel this pass; the two ways out above own nothing to cancel
 		// WHAT THE READER HAD, READ BEFORE ANYTHING IS TOUCHED. The label is what the dropdown shows (the only readable form
 		// on this client); the view is filled by the pass's first tooltip, because 2 rows is the team view.
