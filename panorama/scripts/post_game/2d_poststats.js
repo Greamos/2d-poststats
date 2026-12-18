@@ -844,7 +844,9 @@ function localAccountId(){
 	// fine, so IsVisible() decides, and the class is asked of the button and then of its immediate ancestors because
 	// the button may not carry it itself. Every call is guarded and a throw reads as "no card": a false negative only
 	// costs the press the user was already going to make, while a false positive would throw the map over a page that
-	// was working, which is the one outcome worth avoiding here.
+	// was working, which is the one outcome worth avoiding here. Measured 2026-12-18 evening: on this client the
+	// button answers IsVisible() true even when the match loaded fine, so callers must also require that the page
+	// has no match id — see open().
 	function failureCard() {
 		var button = find("RetryButton");
 		if (!ok(button)) return false;
@@ -1532,10 +1534,16 @@ function localAccountId(){
 		   the log must show the press arrived, because a throttled click that never reaches this function looks
 		   identical to one that does. failureCard() is the honest signal (a visible RetryButton under
 		   AsyncFailureContainer), never a timeout of our own invention. */
-		var throttled = failureCard();
-		if (manual) log("button press received" + (throttled ? " — the game's retry card is up (Valve is throttling match details)" : ""));
-		if (throttled) log("the game is throttling match details; opening anyway and saying so in the URL (&throttled=1) — the page should show the wait honestly instead of a black panel");
 		var id = String(forId || "") || matchId();
+		// THE CARD ALONE IS NOT A THROTTLE (measured 2026-12-18 evening, console.log): every press that evening
+		// found the retry card while the page had ALREADY named its match and the board was readable — the URL
+		// carried the board payload — so the card sits in the tree, or answers IsVisible() true, even when the
+		// match loaded fine. The honest signal that the page cannot name a match is the card AND no id; with an
+		// id the normal load works and the opening wheel must play.
+		var card = failureCard();
+		var throttled = card && !id;
+		if (manual) log("button press received" + (throttled ? " — the game's retry card is up (Valve is throttling match details)" : (card ? " — the retry card is present but the page named match " + id + "; not treating it as throttled" : "")));
+		if (throttled) log("the game is throttling match details; opening anyway and saying so in the URL (&throttled=1) — the page should show the wait honestly instead of a black panel");
 		// NO MATCH ID IS NO LONGER A DEAD END. Valve throttles match-details requests on this very page ("please wait a
 		// little while before requesting more"), and when it does, #MatchID stays empty and the scoreboard is a retry
 		// card. The map never needed the rest of the page — only a number — so the panel opens anyway and the page
