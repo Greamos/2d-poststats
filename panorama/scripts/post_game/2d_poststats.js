@@ -1149,6 +1149,7 @@ function localAccountId(){
 		leakWatch(false);
 		setLeakHidden(false);
 		holdNativeTooltips(false);
+		restoreHost();
 		// A new document has nothing: the graph stream's bookkeeping belongs to the panel that is going away.
 		st.gsent = {};
 		st.gmatch = "";
@@ -1304,7 +1305,7 @@ function localAccountId(){
 	var leakTimer = null;
 	/* Panel refs are found once per page life (one full-tree walk) and then only written, so the 5 s watch is cheap.
 	   found=false forces a re-walk on the next open in case the engine rebuilt the tree. */
-	var nativeRefs = { tooltipManager: null, leak: null, host: null, found: false };
+	var nativeRefs = { tooltipManager: null, leak: null, host: null, hostNext: null, found: false };
 	function findNativeRefs() {
 		var top = $.GetContextPanel(), guard = 0, up = null;
 		while (ok(top) && guard++ < 64) {
@@ -1323,7 +1324,19 @@ function localAccountId(){
 			for (var i = 0; i < kids.length; i++) walk(kids[i]);
 		}
 		walk(top);
-		try { nativeRefs.host = ok(ui.view) ? ui.view.GetParent() : null; } catch (e) {}
+		try {
+			nativeRefs.host = ok(ui.view) ? ui.view.GetParent() : null;
+			/* Remember the host's ORIGINAL next sibling so dropPage can put the child order back — frontHost's
+			   MoveChildAfter is only meant to last while our page is open; leaving it in place after close is a
+			   prime suspect for the native post-game screen staying black after our page was used. */
+			var host = nativeRefs.host;
+			if (ok(host) && ok(root) && host.GetParent() === root && root.GetChildCount) {
+				var n = root.GetChildCount();
+				for (var i = 0; i < n; i++) {
+					if (root.GetChild(i) === host && i + 1 < n) { nativeRefs.hostNext = root.GetChild(i + 1); break; }
+				}
+			}
+		} catch (e) {}
 		nativeRefs.found = true;
 	}
 	/* KEEP OUR PAGE IN FRONT (owner request 2026-12-18): the capture's native automation switches the post-game
@@ -1344,6 +1357,19 @@ function localAccountId(){
 			}
 		} catch (e) { /* z-order is a nicety; the page still works */ }
 	}
+
+	/* Put the host back where it was before frontHost moved it to the front. Called from dropPage so close, Esc
+	   and re-open all restore the native child order — without this the reorder persists after our page is gone
+	   and is a prime suspect for the native post-game screen staying black after our page was used. */
+	function restoreHost() {
+		try {
+			var host = nativeRefs.host, next = nativeRefs.hostNext;
+			if (ok(host) && ok(root) && host.GetParent() === root && ok(next) && next !== host) {
+				root.MoveChildBefore(host, next);
+				log("host child order restored");
+			}
+		} catch (e) { /* order restore is best-effort */ }
+	}
 	/* HOLD THE STOCK TOOLTIP LAYER AT OPACITY 0 while our page is open — the reference board's method
 	   (detailed_postgame AGENTS.md: "the TooltipManager layer is held at opacity 0, then set back to '1', never
 	   null"). Tooltip text still fills at opacity 0, so the capture's per-column reads keep working, but nothing
@@ -1354,8 +1380,22 @@ function localAccountId(){
 		var tm = nativeRefs.tooltipManager;
 		if (!ok(tm)) return;
 		try {
-			tm.style.opacity = on ? "0" : "1";
-			log("native tooltips " + (on ? "held at opacity 0" : "restored to 1"));
+			if (on) {
+				tm.style.opacity = "0";
+				log("native tooltips held at opacity 0");
+			} else {
+				/* Restore by REMOVING our inline write rather than writing "1": the reference board's docs warn that
+				   an inline opacity on the stock tooltip layer beats the stock .TooltipContainer/.TooltipVisible rules
+				   and keeps panels drawn (the bottom-right stick). Clearing our inline value lets the stock rules
+				   apply again; also drop TooltipVisible and dispatch the stock onmouseout on the leak panel. */
+				tm.style.opacity = null;
+				var p = nativeRefs.leak;
+				if (ok(p)) {
+					try { p.RemoveClass("TooltipVisible"); } catch (e) {}
+					try { $.DispatchEvent("DispatchPanelEvent", p, "onmouseout"); } catch (e) {}
+				}
+				log("native tooltips restored (inline opacity cleared)");
+			}
 		} catch (e) {}
 	}
 	function setLeakHidden(hide) {
